@@ -95,3 +95,51 @@ def make_sample(path: str) -> str:
         q.long_name = "Forecast discharge"
         q[:] = 100 + 40 * np.sin(np.arange(48) / 6)
     return path
+
+
+def make_curvilinear(path: str) -> str:
+    """A ROMS-like curvilinear grid: 2-D lat/lon, latitude increasing with y, no 1-D coords."""
+    with netCDF4.Dataset(path, "w") as ds:
+        ds.createDimension("time", 2)
+        ds.createDimension("y", 4)
+        ds.createDimension("x", 5)
+        y, x = np.mgrid[0:4, 0:5]
+        lat = ds.createVariable("lat", "f8", ("y", "x"))
+        lat.units = "degree_north"
+        lat[:] = 40 + y + 0.1 * x
+        lon = ds.createVariable("lon", "f8", ("y", "x"))
+        lon.standard_name = "longitude"
+        lon[:] = -90 + x - 0.1 * y
+        temp = ds.createVariable("temp", "f4", ("time", "y", "x"))
+        temp.units = "degC"
+        temp.coordinates = "lat lon"
+        temp[:] = np.stack([10 * y + x, 10 * y + x + 100])
+    return path
+
+
+def make_mesh(path: str) -> str:
+    """A tiny UGRID mesh with a field on its faces, and an ocean s-coordinate whose
+    formula_terms name both a coefficient and a 2-D field (as in ROMS)."""
+    with netCDF4.Dataset(path, "w") as ds:
+        ds.createDimension("node", 4)
+        ds.createDimension("face", 2)
+        ds.createDimension("corner", 3)
+        ds.createDimension("s", 3)
+        mesh = ds.createVariable("mesh", "i4")
+        mesh.cf_role = "mesh_topology"
+        mesh.node_coordinates = "node_x node_y"
+        mesh.face_node_connectivity = "face_nodes"
+        ds.createVariable("face_nodes", "i4", ("face", "corner"))[:] = [[0, 1, 2], [1, 3, 2]]
+        for name, units in (("node_x", "degrees_east"), ("node_y", "degrees_north")):
+            v = ds.createVariable(name, "f8", ("node",))
+            v.units = units
+            v[:] = [0, 1, 0, 1]
+        s = ds.createVariable("s", "f8", ("s",))
+        s.formula_terms = "s: s C: Cs eta: zeta"
+        s[:] = [-0.8, -0.5, -0.2]
+        ds.createVariable("Cs", "f8", ("s",))[:] = [-0.9, -0.6, -0.1]
+        ds.createVariable("zeta", "f4", ("s", "face"))[:] = 0.5
+        depth = ds.createVariable("depth", "f4", ("face",))
+        depth.mesh, depth.location = "mesh", "face"
+        depth[:] = [10, 20]
+    return path

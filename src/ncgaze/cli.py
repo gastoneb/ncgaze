@@ -7,20 +7,33 @@ import contextlib
 import json
 import os
 import sys
+import warnings
 
 import numpy as np
 from rich.console import Console
 from rich.text import Text
 
 from . import NcGazeError, __version__
-from .describe import classify, describe_file, describe_variable, find_variable, get_group
+from .coords import is_numeric, json_safe
+from .describe import (
+    classify,
+    describe_file,
+    describe_variable,
+    find_variable,
+    get_group,
+    walk,
+)
 from .plot import CMAPS
 from .render import overview, variable
 from .selection import parse_assignments
 from .view import PlotOptions, show
-from .zarrstore import open_dataset
+from .zarrstore import is_url, open_dataset
 
 AUTO_STATS_LIMIT = 20_000_000  # elements; bigger variables need -s for full statistics
+# Over the network every value has to be downloaded first (OPeNDAP sends them uncompressed),
+# so automatic statistics stop much earlier and even -s refuses a huge read.
+REMOTE_AUTO_STATS_LIMIT = 2_000_000
+REMOTE_STATS_LIMIT = 100_000_000
 
 EPILOG = """\
 examples:
@@ -35,6 +48,8 @@ examples:
   ncgaze data.nc tas --isel time=0 --png tas.png    also save the plot as an image
   ncgaze data.nc flow --sel station="Cedar Creek" -P   by station name, plot only
   ncgaze data.nc --json | jq .          machine-readable summary
+  ncgaze s3://bucket/store.zarr         remote Zarr: s3://, gs://, https:// (needs ncgaze[remote])
+  ncgaze https://server/thredds/dodsC/path/file.nc tas    OPeNDAP
   ncgaze mcp                            tools for Claude Code, Copilot and other MCP clients
 """
 
@@ -46,7 +61,11 @@ def build_parser() -> argparse.ArgumentParser:
         epilog=EPILOG,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    p.add_argument("file", help="NetCDF file, Zarr store, or OPeNDAP URL")
+    p.add_argument(
+        "file",
+        help="NetCDF file, Zarr store (a directory, or an s3://, gs:// or https:// URL), "
+        "or OPeNDAP URL",
+    )
     p.add_argument("variable", nargs="?", help="variable to inspect and plot (name or group/path)")
     p.add_argument("-g", "--group", help="group to summarize or look in (e.g. /forecast)")
     p.add_argument(
@@ -119,6 +138,10 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
+    # netCDF4 warns on every read of an integer variable whose _FillValue or missing_value is
+    # NaN (ERA-Interim files have these). It rightly ignores such values; the warnings are noise.
+    warnings.filterwarnings("ignore", "WARNING: (_FillValue|missing_value) not used", UserWarning)
+    warnings.filterwarnings("ignore", "invalid value encountered in cast", RuntimeWarning)
     if argv and argv[0] == "mcp" and not os.path.exists("mcp"):
         from .mcpserver import main as mcp_main
 
@@ -132,6 +155,12 @@ def main(argv: list[str] | None = None) -> int:
     err = Console(stderr=True, highlight=False)
     try:
         return run(args, console)
+    except BrokenPipeError:
+        # The reader stopped early (`ncgaze f --json | head`): stop quietly, like other tools.
+        # Point stdout at devnull so the final flush at exit doesn't raise again.
+        with contextlib.suppress(OSError):
+            os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        return 0
     except NcGazeError as e:
         err.print(Text("error: ", style="bold red") + Text(str(e)))
         return 2
@@ -155,9 +184,23 @@ def run(args: argparse.Namespace, console: Console) -> int:
         raise NcGazeError("--png needs a variable to plot")
     if args.png and not args.png.lower().endswith(".png"):
         raise NcGazeError("--png needs a file name ending in .png")
+    remote = is_url(args.file)
     with open_dataset(args.file) as ds:
         if args.variable is None:
             group = get_group(ds, args.group)
+            if args.stats and remote:
+                n = sum(
+                    v.size
+                    for g in walk(group)
+                    for name, v in g.variables.items()
+                    if classify(g)[name] != "coord" and is_numeric(v)
+                )
+                if n > REMOTE_STATS_LIMIT:
+                    raise NcGazeError(
+                        f"-s would download {n:,} values from {args.file}, more than the "
+                        f"{REMOTE_STATS_LIMIT:,} allowed for remote data; leave out -s, or "
+                        "compute statistics on a local copy"
+                    )
             with _spinner(console, "computing statistics…", args.stats and not args.json):
                 info = describe_file(args.file, ds, group, stats=args.stats)
             if args.json:
@@ -169,13 +212,17 @@ def run(args: argparse.Namespace, console: Console) -> int:
         group, var = find_variable(ds, args.group, args.variable)
         kind = classify(group)[var.name]
         n = int(np.prod(var.shape, dtype=np.int64))
-        want_stats = args.stats or (n <= AUTO_STATS_LIMIT and not args.plot_only)
+        auto = REMOTE_AUTO_STATS_LIMIT if remote else AUTO_STATS_LIMIT
+        want_stats = args.stats or (n <= auto and not args.plot_only)
+        note = None if want_stats else f"skipped for {n:,} values; use -s to compute"
+        if want_stats and remote and n > REMOTE_STATS_LIMIT:
+            want_stats = False
+            note = f"skipped: {n:,} values is too many to download from a remote store"
         with _spinner(console, "reading…", not args.json):
-            info = describe_variable(var, kind, stats=want_stats)
+            info = describe_variable(var, kind, stats=want_stats, coords=True)
         if args.json:
             _dump(info)
             return 0
-        note = None if want_stats else f"skipped for {n:,} values; use -s to compute"
         if not args.plot_only:
             variable(console, info, note)
         opts = PlotOptions(
@@ -219,7 +266,7 @@ def _dump(obj) -> None:
             return o.tolist()
         return str(o)
 
-    json.dump(obj, sys.stdout, indent=2, default=default)
+    json.dump(json_safe(obj), sys.stdout, indent=2, default=default, allow_nan=False)
     sys.stdout.write("\n")
 
 

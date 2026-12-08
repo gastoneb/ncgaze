@@ -1,12 +1,22 @@
-"""Zarr stores must give the same answers as the NetCDF file they were written from."""
+"""Zarr stores must give the same answers as the NetCDF file they were written from, also when
+read over HTTP."""
 
+import functools
 import json
+import sys
+import threading
+import time
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 import netCDF4
 import numpy as np
 import pytest
 
+from ncgaze import NcGazeError, cli, describe, zarrstore
 from ncgaze.cli import main
+from ncgaze.mcpserver import Files
+from ncgaze.selection import read
 from ncgaze.tools import Toolbox
 from ncgaze.zarrstore import is_zarr, open_dataset
 
@@ -17,7 +27,8 @@ zarr = pytest.importorskip("zarr")
 
 VARS = ["tas", "anomaly", "flow", "station_name"]
 # zarr-python 2 reads and writes only Zarr v2 stores; zarr-python 3 does both.
-FORMATS = ["v2", "v3"] if int(zarr.__version__.split(".")[0]) >= 3 else ["v2"]
+ZARR3 = int(zarr.__version__.split(".")[0]) >= 3
+FORMATS = ["v2", "v3"] if ZARR3 else ["v2"]
 
 
 @pytest.fixture(autouse=True)
@@ -122,3 +133,156 @@ def test_plain_store(files, capsys):
 def test_missing_store(files, capsys):
     code, _, _ = run(capsys, files["v2"].replace("v2", "nope"))
     assert code == 2
+
+
+# --- remote stores -------------------------------------------------------------------------
+
+
+class QuietHandler(SimpleHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+
+@pytest.fixture(scope="module")
+def served(files):
+    """The stores' directory over HTTP on localhost, like a bucket with directory listings."""
+    handler = functools.partial(QuietHandler, directory=str(Path(files["v2"]).parent))
+    server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{server.server_port}"
+    server.shutdown()
+    server.server_close()
+
+
+@pytest.fixture
+def remote(served):
+    if not ZARR3:
+        pytest.skip("remote stores need zarr-python 3")
+    pytest.importorskip("fsspec")
+    pytest.importorskip("aiohttp")
+    return served
+
+
+@pytest.mark.parametrize(
+    "path, expected",
+    [
+        ("s3://bucket/store", True),
+        ("gs://bucket/era5.zarr-v3", True),
+        ("https://host/data/store.zarr/", True),
+        ("https://host/thredds/dodsC/sst.nc", False),
+        ("dap4://host/thredds/dap4/sst.nc", False),
+    ],
+)
+def test_urls_are_classified_without_touching_disk(path, expected):
+    assert is_zarr(path) == expected
+
+
+@pytest.mark.parametrize("fmt", FORMATS)
+def test_store_over_http_matches_local(files, remote, fmt, capsys):
+    url = f"{remote}/{fmt}.zarr"  # v2 has consolidated metadata, v3 is listed directory by dir
+    local = json.loads(run(capsys, files[fmt], "--json")[1])
+    code, out, _ = run(capsys, url, "--json")
+    assert code == 0
+    got = json.loads(out)
+    assert got["file"] == url and got["size_bytes"] is None
+    assert got["root"] == local["root"]
+    code, out, _ = run(capsys, url, "tas", "--sel", "time=2000-03-10", "--width", "80")
+    assert code == 0 and "time = 2000-03-15 12:00 [2]" in out and "statistics" in out
+
+    args = {"variable": "flow", "sel": "station=Winnipeg"}
+    with open_dataset(files[fmt]) as z:
+        expect = Toolbox(z, files[fmt]).call("stats", args).text
+    box = Files().toolbox(url)
+    assert box.path == url and box.call("stats", args).text == expect
+
+
+def test_files_reopens_urls_after_a_while(remote, monkeypatch):
+    files, url = Files(), f"{remote}/v3.zarr"
+    first = files.toolbox(url)
+    assert files.toolbox(url) is first
+    now = time.monotonic()
+    monkeypatch.setattr(time, "monotonic", lambda: now + Files.URL_TTL + 1)
+    assert files.toolbox(url) is not first
+    files.close()
+
+
+def test_remote_reads_are_capped(remote, monkeypatch, capsys):
+    url = f"{remote}/v3.zarr"
+    monkeypatch.setattr(zarrstore, "REMOTE_READ_LIMIT", 1000)
+    code, _, err = run(capsys, url, "tas", "-P")
+    assert code == 2 and "from a remote store" in err
+    assert "remote store" in Files().toolbox(url).call("stats", {"variable": "tas"}).text
+    monkeypatch.setattr(cli, "REMOTE_STATS_LIMIT", 100)
+    code, _, err = run(capsys, url, "-s")
+    assert code == 2 and "allowed for remote data" in err
+
+
+def test_missing_remote_store(remote, capsys):
+    code, _, err = run(capsys, f"{remote}/nope.zarr")
+    assert code == 2 and "nope.zarr" in err
+
+
+def test_bad_opendap_url_is_reported_quietly(served, capfd):
+    """libnetcdf's parser errors about the HTML 404 page stay out of the output."""
+    code = main([f"{served}/sample.nc.missing"])
+    out, err = capfd.readouterr()
+    assert code == 2 and "cannot open" in err and "OPeNDAP" in err
+    if sys.platform != "win32":  # whether a DLL's stderr follows fd 2 depends on its C runtime
+        assert "<" not in out + err
+
+
+@pytest.mark.skipif(ZARR3, reason="zarr-python 2 only")
+def test_remote_needs_zarr3(capsys):
+    code, _, err = run(capsys, "s3://bucket/store.zarr")
+    assert code == 2 and "zarr-python 3" in err
+
+
+# Real public stores; run with `pytest -m network`.
+
+
+@pytest.mark.network
+@pytest.mark.parametrize(
+    "url, text",
+    [
+        ("gs://gcp-public-data-arco-era5/ar/full_37-1h-0p25deg-chunk-1.zarr-v3", "2m_temperature"),
+        ("s3://noaa-nwm-retrospective-2-1-zarr-pds/chrtout.zarr", "streamflow"),
+        ("https://psl.noaa.gov/thredds/dodsC/Datasets/noaa.oisst.v2/sst.mnmean.nc", "sst"),
+    ],
+)
+def test_public_overview(url, text, capsys):
+    if "://psl" not in url and not ZARR3:
+        pytest.skip("remote Zarr needs zarr-python 3")
+    start = time.monotonic()
+    code, out, err = run(capsys, url)
+    assert code == 0, err
+    assert text in out and time.monotonic() - start < 60
+
+
+def test_strided_reads_count_against_the_remote_limit(tmp_path):
+    # Thinning reads netCDF in slabs; a remote store must still see one read, or each slab
+    # would pass the download limit on its own while the total is far larger.
+    store = str(tmp_path / "steps.zarr")
+    a = zarr.open_group(store, mode="w").full(
+        name="v", shape=(40, 10, 10), chunks=(1, 10, 10), dtype="f4", fill_value=0
+    )
+    a[:] = np.arange(4000, dtype="f4").reshape(40, 10, 10)
+    every_other_step = [slice(None, None, 2), slice(None), slice(None)]
+    with open_dataset(store) as z:
+        assert read(z["v"], every_other_step, slab=100).shape == (20, 10, 10)
+        z.read_limit = 4000  # bytes; the 20 chunks this touches hold 8000
+        with pytest.raises(NcGazeError, match="would fetch 20 chunks"):
+            read(z["v"], every_other_step, slab=100)
+
+
+def test_remote_coordinates_in_many_chunks_are_read_at_the_ends(tmp_path):
+    store = str(tmp_path / "steps.zarr")
+    a = zarr.open_group(store, mode="w").full(
+        name="t", shape=(1000,), chunks=(5,), dtype="f8", fill_value=0
+    )
+    a[:] = np.arange(1000.0) * 2
+    with open_dataset(store) as z:
+        assert describe.coord_summary(z["t"])["order"] == "ascending"  # local: read in full
+        z.read_limit = 10**9  # as for a remote store
+        s = describe.coord_summary(z["t"])
+    assert (s["first"], s["last"], s["step"]) == (0, 1998, "Δ 2 (from first step)")
+    assert "order" not in s

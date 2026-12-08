@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from datetime import timedelta
 
 import cftime
 import numpy as np
@@ -26,6 +27,17 @@ def py(value):
     if isinstance(value, bytes):
         return value.decode(errors="replace")
     return value
+
+
+def json_safe(obj):
+    """Replace NaN and infinities (e.g. a _FillValue of NaN) with None: strict JSON has no NaN."""
+    if isinstance(obj, (float, np.floating)) and not np.isfinite(obj):
+        return None
+    if isinstance(obj, dict):
+        return {k: json_safe(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [json_safe(v) for v in obj]
+    return obj
 
 
 def is_numeric(var) -> bool:
@@ -64,7 +76,8 @@ def is_time(var) -> bool:
 
 
 def calendar(var) -> str:
-    return str(attr(var, "calendar", "standard")).lower()
+    # An empty calendar attribute (seen in UGRID test files) means the default.
+    return str(attr(var, "calendar", "") or "standard").strip().lower() or "standard"
 
 
 def _format_dates(dates) -> list[str]:
@@ -99,30 +112,50 @@ _DATE = re.compile(
 )
 
 
-def parse_time(text: str, var) -> float:
-    """Convert 'YYYY-MM[-DD[THH[:MM[:SS]]]]' (or a raw number) to the variable's time units."""
+# A bare four-digit year on a time axis is a year, not a raw time value: '2014' means
+# 2014-01-01, and ending a range it covers the whole year. Write '2014.0' for the raw number.
+_YEAR = re.compile(r"^\s*(\d{4})\s*$")
+
+
+def parse_time(text: str, var, end: bool = False) -> float:
+    """Convert 'YYYY[-MM[-DD[THH[:MM[:SS]]]]]' (or a raw number) to the variable's time units.
+
+    With end=True a date names the whole period it spells out, and the start of the next
+    period is returned: the end of a range '2001-01..2001-12' is 2002-01-01 (exclusive), so
+    mid-month or 6-hourly steps in December are included. Raw numbers are returned as is.
+    """
+    year = _YEAR.match(text)
+    if year:
+        y = int(year[1]) + (1 if end else 0)
+        try:
+            dt = cftime.datetime(y, 1, 1, calendar=calendar(var))
+            return float(cftime.date2num(dt, attr(var, "units"), calendar=calendar(var)))
+        except ValueError as e:
+            raise NcGazeError(f"invalid date {text!r}: {e}") from None
     m = _DATE.match(text)
     if not m:
         try:
             return float(text)
         except ValueError:
             raise NcGazeError(
-                f"cannot read {text!r} as a date; use YYYY-MM-DD[THH:MM[:SS]]"
+                f"cannot read {text!r} as a date; use YYYY, YYYY-MM or YYYY-MM-DD[THH:MM[:SS]]"
             ) from None
-    y, mo, d, h, mi, s = m.groups()
+    given = [int(g) for g in m.groups() if g is not None]
+    y, mo, d, h, mi, s = given + [1, 0, 0, 0][len(given) - 2 :]
     try:
-        dt = cftime.datetime(
-            int(y),
-            int(mo),
-            int(d or 1),
-            int(h or 0),
-            int(mi or 0),
-            int(s or 0),
-            calendar=calendar(var),
-        )
+        dt = cftime.datetime(y, mo, d, h, mi, s, calendar=calendar(var))
+        if end and len(given) == 2:
+            dt = cftime.datetime(y + mo // 12, mo % 12 + 1, 1, calendar=calendar(var))
+        elif end:
+            unit = ("days", "hours", "minutes", "seconds")[len(given) - 3]
+            dt += timedelta(**{unit: 1})
         return float(cftime.date2num(dt, attr(var, "units"), calendar=calendar(var)))
     except ValueError as e:
         raise NcGazeError(f"invalid date {text!r}: {e}") from None
+
+
+def is_date(text: str) -> bool:
+    return _DATE.match(text) is not None or _YEAR.match(text) is not None
 
 
 _SECONDS_PER = {
@@ -195,6 +228,39 @@ def find_coord(group, dim: str):
             return v
         g = g.parent
     return None
+
+
+_LAT_UNITS = {"degrees_north", "degree_north", "degrees_n", "degree_n", "degreesn", "degreen"}
+_LON_UNITS = {"degrees_east", "degree_east", "degrees_e", "degree_e", "degreese", "degreee"}
+
+
+def geo_kind(var) -> str | None:
+    """'lat' or 'lon' for a latitude or longitude variable (by standard_name or units)."""
+    name = str(attr(var, "standard_name", "") or "").lower()
+    units = str(attr(var, "units", "") or "").lower()
+    if name in ("latitude", "grid_latitude") or units in _LAT_UNITS:
+        return "lat"
+    if name in ("longitude", "grid_longitude") or units in _LON_UNITS:
+        return "lon"
+    return None
+
+
+def geo_coords(group) -> list:
+    """Latitude/longitude variables that are not dimension coordinates, latitude first.
+
+    These are the 2-D coordinates of curvilinear grids (ROMS lat_rho, rasm yc) and the
+    1-D cell or node coordinates of meshes and station lists. Parent groups are searched too.
+    """
+    found: dict = {}
+    g = group
+    while g is not None:
+        for name, v in g.variables.items():
+            if name in found or not v.ndim or v.dimensions == (name,) or not is_numeric(v):
+                continue
+            if geo_kind(v):
+                found[name] = v
+        g = g.parent
+    return sorted(found.values(), key=lambda v: geo_kind(v) != "lat")
 
 
 def label_variable(group, dim: str):

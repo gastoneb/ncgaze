@@ -34,13 +34,13 @@ means writing code.
   and braille. They work over SSH and fall back to ASCII when output is piped.
 - **Select by meaning, not index.** `--sel time=2023-07-15`, `--sel lat=20..75`,
   `--sel station="Cedar Creek"`.
-- **NetCDF and Zarr alike.** Local Zarr v2 and v3 stores open the same way, with fill values,
-  scale and offset applied.
+- **NetCDF and Zarr alike.** Zarr v2 and v3 stores open the same way, with fill values,
+  scale and offset applied, from a local directory or from `s3://`, `gs://` and `https://`.
 - **Your coding agent can see your data.** With `ncgaze mcp`, Claude Code, GitHub Copilot
   and other MCP clients open NetCDF and Zarr files, compute exact statistics and look at real
   plots, without writing analysis code. Change a model, rerun it, and have the agent check
   the output, maps included. It works with a local model through Ollama too.
-- **Scriptable.** `--json` prints the overview for pipelines.
+- **Scriptable.** `--json` prints the overview for pipelines (strict JSON: NaN becomes `null`).
 
 ## Install
 
@@ -60,9 +60,10 @@ uv tool install ncgaze       # or: pipx install ncgaze, or: pip install ncgaze
 
 No compiler or system NetCDF library is needed: the netCDF4 wheels include them. ncgaze
 runs on Linux, macOS and Windows with Python 3.10 or newer. Optional extras add Zarr
-stores (`zarr`), the MCP server (`mcp`) and PNG output (`png`): for example
-`uv tool install 'ncgaze[zarr,mcp]'`, or `uvx --from 'ncgaze[zarr]' ncgaze store.zarr`.
-(Zarr support on Python 3.15 waits on wheels from numcodecs, a zarr dependency.)
+stores (`zarr`), Zarr stores in the cloud (`remote`, Python 3.11 or newer), the MCP server
+(`mcp`) and PNG output (`png`): for example `uv tool install 'ncgaze[zarr,mcp]'`, or
+`uvx --from 'ncgaze[zarr]' ncgaze store.zarr`. (Zarr support on Python 3.15 waits on wheels
+from numcodecs, a zarr dependency.)
 
 ## Quick start
 
@@ -71,6 +72,7 @@ ncgaze data.nc                      # overview: dimensions, coordinates, variabl
 ncgaze data.nc -s                   # ... plus min / max / mean / std / % missing per variable
 ncgaze data.nc tas                  # one variable in detail, plus a colour map
 ncgaze store.zarr                   # Zarr v2 and v3 stores work the same way
+ncgaze s3://bucket/store.zarr       # ... also in the cloud (s3://, gs://, https://)
 ncgaze data.nc --json               # the overview as JSON, for scripts
 ncgaze mcp                          # tools for Claude Code, Copilot, ... (optional)
 ```
@@ -81,9 +83,13 @@ ncgaze mcp                          # tools for Claude Code, Copilot, ... (optio
 - File format, size, and the headline global attributes.
 - Dimensions, flagging unlimited ones. For each dimension: its coordinate range, decoded
   to dates for CF time axes, and its spacing (`Δ 0.25`, `1 day`, `monthly`, `irregular`).
-  Dimensions labelled by names, such as stations, show the names.
+  Dimensions labelled by names, such as stations, show the names. Dimensions without a
+  coordinate variable name the latitude/longitude variables along them, such as the 2-D
+  `lat_rho`/`lon_rho` of a curvilinear ocean grid or the cell centres of a mesh.
 - Variables with dimensions, shape, type and units. CF auxiliary variables (bounds,
-  `coordinates`, `grid_mapping`) are tagged `aux`. Nested groups are shown recursively.
+  `coordinates`, `grid_mapping`, `formula_terms` coefficients) and UGRID mesh variables
+  (topology, node coordinates, connectivity) are tagged `aux`. Nested groups are shown
+  recursively.
 - `-s` reads every variable block by block (memory stays bounded) for statistics.
 
 **Variable view** (`ncgaze FILE VAR`; add `-P` to show only the plot)
@@ -91,7 +97,14 @@ ncgaze mcp                          # tools for Claude Code, Copilot, ... (optio
 - A plot chosen by how many dimensions are left after selection:
   - 0 → the value
   - 1 → a braille line plot
-  - 2 or more → a colour map, north up, with square grid cells
+  - 2 or more → a colour map, north up, with square grid cells (stretched when the array is
+    very elongated)
+- Curvilinear grids are drawn in index space, not reprojected: the title gives the ranges
+  of the 2-D latitude and longitude over the plotted region, and north is up when the 2-D
+  latitude shows which way that is. The variable details list the 2-D coordinates with
+  their ranges. Unstructured meshes (UGRID, MPAS, ICON) are not drawn as maps: a variable on
+  mesh cells is plotted against the cell index, as a line or histogram (or a map of cells
+  against time or level).
 - `--plot hist` draws a histogram instead.
 
 ![maps](docs/media/map.gif)
@@ -102,7 +115,9 @@ ncgaze mcp                          # tools for Claude Code, Copilot, ... (optio
 --isel time=-1                 by index (negative counts from the end)
 --isel lat=10:20,lon=::2       index slices
 --sel  time=2023-07-15         nearest coordinate value; dates follow the file's calendar
---sel  lat=40..60              inclusive coordinate range (".." works for dates too)
+--sel  lat=40..60              inclusive coordinate range
+--sel  time=2001-01..2001-12   date range; a partial end date covers its whole month, day or hour
+--sel  time=2010..2014         whole years (a bare year is a date; write 2014.0 for a raw time value)
 --sel  station="Cedar Creek"   by name, for dimensions labelled by a string variable
 ```
 
@@ -126,9 +141,37 @@ Very large selections are plotted from a strided read; the plot title says so.
 Local Zarr v2 and v3 stores open through a small adapter over `zarr-python`. Dimensions
 come from xarray's conventions (`_ARRAY_DIMENSIONS` in v2, `dimension_names` in v3), and
 masking and unpacking follow netCDF4-python. Without dimension names, arrays get
-`<name>_dim_<i>`. Remote stores (`s3://`, `https://`) are not supported yet.
+`<name>_dim_<i>`.
 
 ![zarr](docs/media/zarr.gif)
+
+With the `remote` extra, ncgaze reads public Zarr stores in the cloud, read-only and
+anonymously:
+
+```
+ncgaze gs://gcp-public-data-arco-era5/ar/full_37-1h-0p25deg-chunk-1.zarr-v3   # ERA5
+ncgaze s3://noaa-nwm-retrospective-2-1-zarr-pds/chrtout.zarr                  # US rivers
+ncgaze https://example.org/data/store.zarr
+```
+
+`s3://` goes through s3fs, `https://` through fsspec and aiohttp, and `gs://` through
+Google's public HTTPS endpoint, so no Google libraries are needed. An `https://` URL is read
+as Zarr when its path contains `.zarr`, and as OPeNDAP otherwise. Without directory listings
+(as on `gs://`), a store needs consolidated metadata; public stores have it. Remote stores
+need zarr-python 3, which needs Python 3.11 or newer.
+
+The overview reads only metadata and coordinates: ERA5's 277 variables and 1.3 million
+hourly time steps take about a second. Data comes over the network, so ncgaze is careful
+with it. Statistics are computed automatically only for variables under 2 million values,
+`-s` won't download more than 100 million, and a read that would fetch more than 500 MB of
+chunks (uncompressed) stops with an error. That catches, for example, a time series at one
+point of a store chunked by time step, which needs every chunk in the store.
+
+**OPeNDAP.** An OPeNDAP URL, such as a THREDDS `dodsC` link or `dap4://...`, opens through
+netCDF4: the PyPI wheels and the conda-forge build both include DAP2 and DAP4. The same
+limits on statistics apply. ncgaze asks for data in requests of at most 4 MB and retries a
+refused request, because some servers cut off large responses and libnetcdf then returns
+wrong values without an error (NOAA PSL's THREDDS does this above about 10 MB).
 
 ## Claude Code, Copilot and other MCP clients: `ncgaze mcp`
 
@@ -137,17 +180,25 @@ so an assistant you already use can answer questions about your data. The assist
 ncgaze computes every number. No API key needed beyond the assistant's own.
 
 The tools, each taking a `path` so one server works for any file:
-- `overview`: dimensions with decoded coordinate ranges, variables, attributes
+- `overview`: dimensions with decoded coordinate ranges, variables, attributes (shortened
+  for files with many variables)
 - `describe_variable`
-- `stats`: also says where the minimum and maximum occur
+- `stats`: also says where the minimum and maximum occur, with latitude and longitude on
+  curvilinear grids and meshes
 - `reduce`: mean, sum, etc. over chosen dimensions, such as a domain-mean time series
 - `top_values`: the largest or smallest values, with their coordinates
 - `plot`: returns a PNG image the model can look at, saves it to `~/.cache/ncgaze/plots/`
   (or a path you name), and includes an ASCII version for text-only models and terminals
 
-All tools except `plot` are read-only. They never silently subsample: a selection too large
-to compute exactly is refused with a hint to narrow it, and errors come back as messages the
-model can act on. The server tells the model to take every number from a tool result.
+All tools except `plot` are read-only, and `plot` never replaces an existing file unless the
+call passes `overwrite: true`. No tool silently subsamples: a selection too large to compute
+exactly is refused with a hint to narrow it, and errors come back as messages the model can
+act on. The server tells the model to take every number from a tool result.
+
+Means (and standard deviations) over latitude are area-weighted: by the cell areas a variable's
+CF `cell_measures` attribute names, or else by cos(latitude), so a global mean is not biased
+toward the poles. Each result says which weighting it used; `weights: "none"` gives plain
+averages over grid points. Sums, minima, maxima and medians are never weighted.
 
 Seeing the plot matters. Asked to map January temperature over North America in the demo
 file and describe only what it could see, Claude Code (via this server) answered:
@@ -214,11 +265,13 @@ libraries from conda-forge:
 pixi run ncgaze data.nc
 pixi run -e test test                 # test suite
 pixi run -e lint lint                 # ruff lint and format check (`format` to fix)
+uvx pre-commit install                # run the same checks before each commit
 pixi run -e mcp ncgaze mcp            # the MCP server (adds mcp and matplotlib)
 pixi run -e docs demos                # re-record the GIFs (VHS); demos map to record one tape
 ```
 
-Or with pip: `pip install -e '.[test,zarr,mcp]'`, then `pytest`.
+Or with pip: `pip install -e '.[test,zarr,mcp,remote]'`, then `pytest`. The tests read Zarr
+over HTTP from a local server; `pytest -m network` also tries real public stores.
 
 CI runs the lint, the pixi environment, a plain pip install at Python 3.10 and 3.14 on Linux,
 macOS and Windows, and a package build. To release, bump `__version__` in

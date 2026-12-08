@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import difflib
+import math
 import os
 
 import numpy as np
@@ -15,6 +16,7 @@ from .coords import (
     decode_time,
     describe_step,
     find_coord,
+    geo_coords,
     is_numeric,
     is_time,
     label_variable,
@@ -78,24 +80,30 @@ def attributes(obj) -> dict:
 
 
 def _referenced(group) -> set[str]:
-    """Names referenced from CF attributes (coordinates, bounds, grid_mapping, ...)."""
+    """Names referenced from CF attributes (coordinates, bounds, grid_mapping, ...) and UGRID
+    mesh attributes (mesh, node_coordinates, face_node_connectivity, ...)."""
     names: set[str] = set()
     for v in group.variables.values():
-        for key in (
-            "coordinates",
-            "bounds",
-            "climatology",
-            "grid_mapping",
-            "cell_measures",
-            "formula_terms",
-        ):
+        keys = ["coordinates", "bounds", "climatology", "grid_mapping", "cell_measures"]
+        keys += ["formula_terms", "mesh"]
+        if attr(v, "cf_role") == "mesh_topology":
+            names.add(v.name)
+            keys += [k for k in v.ncattrs() if k.endswith(("_coordinates", "_connectivity"))]
+        for key in keys:
             value = attr(v, key)
             if not isinstance(value, str):
                 continue
             tokens = value.split()
             if key == "grid_mapping" and ":" in value:  # "crs: lat lon" extended form
                 names.update(t[:-1] for t in tokens if t.endswith(":"))
-            elif key in ("cell_measures", "formula_terms"):  # "area: cell_area"
+            elif key == "formula_terms":  # "s: s_rho C: Cs_r eta: zeta depth: h"
+                # Coefficients and parameters are auxiliary; fields such as ROMS's free
+                # surface zeta or a hybrid level's surface pressure are data in their own right.
+                for t in tokens:
+                    term = group.variables.get(t)
+                    if not t.endswith(":") and (term is None or term.ndim <= 1):
+                        names.add(t)
+            elif key == "cell_measures":  # "area: cell_area"
                 names.update(t for t in tokens if not t.endswith(":"))
             else:
                 names.update(tokens)
@@ -145,12 +153,24 @@ def storage(var) -> dict:
     return out
 
 
+REMOTE_COORD_CHUNKS = 64  # beyond this, a remote coordinate is summarized from its ends
+
+
+def _many_remote_chunks(var) -> bool:
+    """Whether reading a remote Zarr coordinate in full would take many requests (one per
+    chunk): MUR SST's time axis is 6443 values in 1289 chunks."""
+    if getattr(var.group(), "read_limit", None) is None:  # local files and OPeNDAP
+        return False
+    chunks = var.chunking()
+    return chunks != "contiguous" and math.ceil(var.shape[0] / chunks[0]) > REMOTE_COORD_CHUNKS
+
+
 def coord_summary(var) -> dict:
     n = int(var.shape[0])
     out: dict = {"n": n, "units": str(attr(var, "units", "") or "")}
     if n == 0:
         return out
-    full = n <= 5_000_000
+    full = n <= 5_000_000 and not _many_remote_chunks(var)
     vals = (
         as_float(var[:]) if full else np.concatenate([as_float(var[0:2]), as_float(var[n - 1 : n])])
     )
@@ -171,7 +191,24 @@ def coord_summary(var) -> dict:
     return out
 
 
-def describe_variable(var, kind: str, stats: bool = False) -> dict:
+def geo_summary(var) -> list[dict]:
+    """The variable's latitude/longitude coordinates that are not 1-D dimension coordinates
+    (2-D curvilinear, mesh or station coordinates), with their ranges."""
+    out = []
+    for c in geo_coords(var.group()):
+        if not set(c.dimensions) <= set(var.dimensions):
+            continue
+        entry = {"name": c.name, "dimensions": list(c.dimensions)}
+        entry["units"] = str(attr(c, "units", "") or "")
+        n = int(np.prod(c.shape, dtype=np.int64))
+        values = as_float(c[...]) if n <= 5_000_000 else np.array([])  # skip huge ones
+        if np.isfinite(values).any():
+            entry["min"], entry["max"] = float(np.nanmin(values)), float(np.nanmax(values))
+        out.append(entry)
+    return out
+
+
+def describe_variable(var, kind: str, stats: bool = False, coords: bool = False) -> dict:
     shape = [int(s) for s in var.shape]
     d = {
         "name": var.name,
@@ -187,6 +224,10 @@ def describe_variable(var, kind: str, stats: bool = False) -> dict:
         d["size_bytes"] = int(np.prod(shape, dtype=np.int64)) * var.dtype.itemsize
     if kind == "coord" and is_numeric(var):
         d["coordinate"] = coord_summary(var)
+    if coords and kind != "coord":
+        geo = geo_summary(var)
+        if geo:
+            d["geo_coordinates"] = geo
     if stats and is_numeric(var):
         try:
             d["stats"] = compute_stats(var)
@@ -198,6 +239,9 @@ def describe_variable(var, kind: str, stats: bool = False) -> dict:
 def _dimension(group, name: str, dim) -> dict:
     out = {"name": name, "size": len(dim), "unlimited": dim.isunlimited()}
     if find_coord(group, name) is None:
+        geo = [c for c in geo_coords(group) if name in c.dimensions]
+        if geo:  # 2-D (curvilinear) or mesh/station latitude and longitude along this dimension
+            out["geo"] = {"variables": [c.name for c in geo], "ndim": max(c.ndim for c in geo)}
         labels = label_variable(group, name)
         if labels is not None:  # e.g. station_name along station
             out["labels"] = {

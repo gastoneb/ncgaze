@@ -15,7 +15,7 @@ from .coords import fmt_num
 HEADLINE_ATTRS = ("title", "summary", "institution", "source", "Conventions")
 KIND_LABEL = {
     "data": "data variable",
-    "aux": "auxiliary (CF coordinates/bounds/grid mapping)",
+    "aux": "auxiliary (CF coordinates/bounds/grid mapping, UGRID mesh)",
     "coord": "coordinate variable",
 }
 
@@ -153,6 +153,11 @@ def _dims_table(dims: list[dict], by_name: dict) -> Table:
             rng = Text(names)
             rng.append(f" ({d['labels']['variable']})", style="dim")
             t.add_row(d["name"], size, rng, "")
+        elif d.get("geo"):
+            geo = d["geo"]
+            note = "lat/lon in " + ", ".join(geo["variables"])
+            note += " (2-D)" if geo["ndim"] > 1 else ""
+            t.add_row(d["name"], size, Text(note, style="dim"), "")
         elif c is not None and c["kind"] == "coord":
             t.add_row(d["name"], size, Text(f"({c['dtype']} labels)", style="dim"), "")
         else:
@@ -196,14 +201,15 @@ def _clean(x, scale: float) -> str:
 
 def _stats_table(variables: list[dict]) -> Table:
     t = Table(
-        title="Statistics",
+        title="Statistics (unweighted)",
         title_justify="left",
         title_style="bold",
         box=box.SIMPLE_HEAD,
         header_style="dim",
         pad_edge=False,
     )
-    t.add_column("name", style="cyan", no_wrap=True)
+    # When space runs short, wrap names rather than cut digits off the numbers.
+    t.add_column("name", style="cyan", overflow="fold", min_width=12)
     for col in ("min", "max", "mean", "std", "missing"):
         t.add_column(col, justify="right", no_wrap=True)
     t.add_column("units", style="green", no_wrap=True)
@@ -301,6 +307,15 @@ def variable(console: Console, v: dict, note: str | None = None) -> None:
         if cs.get("order"):
             line += f"  ·  {cs['order']}"
         grid.add_row("range", line)
+    for c in v.get("geo_coordinates", []):
+        line = Text(c["name"], style="cyan")
+        line.append(f" ({', '.join(c['dimensions'])})", style="dim")
+        if "min" in c:
+            line.append(f"  {fmt_num(c['min'])} → {fmt_num(c['max'])}")
+        if c["units"]:
+            line.append(f" {c['units']}", style="green")
+        label = f"{len(c['dimensions'])}-D coordinate"
+        grid.add_row(label if len(c["dimensions"]) > 1 else "coordinate", line)
     s = v.get("stats")
     if s and "error" not in s:
         stats = Text()
@@ -309,6 +324,7 @@ def variable(console: Console, v: dict, note: str | None = None) -> None:
             for key in ("min", "max", "mean", "std"):
                 stats.append(f"{key} ", style="dim")
                 stats.append(f"{_clean(s[key], scale)}   ")
+            stats.append("(unweighted)   ", style="dim")  # unlike the MCP stats tool
         stats.append("missing ", style="dim")
         if s["missing"]:
             stats.append(f"{s['missing']:,} of {s['count']:,} ({_missing(s)})", style="yellow")

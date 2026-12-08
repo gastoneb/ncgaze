@@ -78,11 +78,20 @@ def fit(ny: int, nx: int, max_w: int, max_h: int, pixel_aspect: float) -> tuple[
     """Largest (w, h) in pixels that fits and keeps grid cells square.
 
     pixel_aspect is pixel height / pixel width on screen (1 for half-blocks, 2 for characters).
+    Square cells would squash a very elongated array (6 times × 5400 mesh cells) into one
+    line, so neither side gets less than a third of the room, or all its cells if fewer.
     """
     s = min(max_w / nx, max_h * pixel_aspect / ny)
-    w = max(1, min(max_w, round(nx * s)))
-    h = max(1, min(max_h, round(ny * s / pixel_aspect)))
+    w = max(1, min(max_w, round(nx * s)), min(nx, max_w // 3))
+    h = max(1, min(max_h, round(ny * s / pixel_aspect)), min(ny, max_h // 3))
     return w, h
+
+
+def middle(labels: list[str]) -> str:
+    """The label for the middle of an axis, or '' if no point sits close to it (with 2 points
+    the second label would land mid-axis)."""
+    n = len(labels)
+    return labels[n // 2] if n % 2 or n > 20 else ""
 
 
 def axis_labels(width: int, left: str, mid: str, right: str) -> str:
@@ -126,7 +135,7 @@ def heatmap(
     ny, nx = data.shape
     ylabels = ylabels or [str(i) for i in range(ny)]
     xlabels = xlabels or [str(i) for i in range(nx)]
-    ylab = {"top": ylabels[0], "mid": ylabels[ny // 2], "bot": ylabels[-1]}
+    ylab = {"top": ylabels[0], "mid": middle(ylabels), "bot": ylabels[-1]}
     lw = max(len(s) for s in ylab.values())
     max_w = max(8, max_width - lw - 2)
 
@@ -173,7 +182,7 @@ def heatmap(
     pad = " " * (lw + 1)
     lines.append(Text(pad + ("+" if ascii else "└") + ("-" if ascii else "─") * w, style=AXIS))
     lines.append(
-        Text(pad + " " + axis_labels(w, xlabels[0], xlabels[nx // 2], xlabels[-1]), style=AXIS)
+        Text(pad + " " + axis_labels(w, xlabels[0], middle(xlabels), xlabels[-1]), style=AXIS)
     )
     lines.append(Text())
     lines.extend(colorbar(vmin, vmax, cmap, w, lw + 2, ascii, units))
@@ -267,7 +276,7 @@ def lineplot(
     pad = " " * (lw + 1)
     lines.append(Text(pad + ("+" if ascii else "└") + ("-" if ascii else "─") * cols, style=AXIS))
     lines.append(
-        Text(pad + " " + axis_labels(cols, xlabels[0], xlabels[n // 2], xlabels[-1]), style=AXIS)
+        Text(pad + " " + axis_labels(cols, xlabels[0], middle(xlabels), xlabels[-1]), style=AXIS)
     )
     return lines
 

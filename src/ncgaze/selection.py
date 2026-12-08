@@ -3,11 +3,24 @@
 from __future__ import annotations
 
 import math
+import time
 
+import netCDF4
 import numpy as np
 
 from . import NcGazeError
-from .coords import as_float, find_coord, fmt_num, is_numeric, is_time, label_variable, parse_time
+from .coords import (
+    as_float,
+    decode_time,
+    find_coord,
+    fmt_num,
+    is_date,
+    is_numeric,
+    is_time,
+    label_variable,
+    parse_time,
+)
+from .zarrstore import is_url
 
 
 def parse_assignments(items: list[str] | None) -> dict[str, str]:
@@ -79,9 +92,9 @@ def parse_sel(dim: str, spec: str, coord, labels=None) -> int | slice:
         raise NcGazeError(f"coordinate {dim!r} has no valid values")
     time = is_time(coord)
 
-    def conv(text: str) -> float:
+    def conv(text: str, end: bool = False) -> float:
         if time:
-            return parse_time(text, coord)
+            return parse_time(text, coord, end)
         try:
             return float(text)
         except ValueError:
@@ -91,13 +104,17 @@ def parse_sel(dim: str, spec: str, coord, labels=None) -> int | slice:
     if sep:
         a, _, b = spec.partition(sep)
         lo = conv(a) if a.strip() else -math.inf
-        hi = conv(b) if b.strip() else math.inf
-        lo, hi = min(lo, hi), max(lo, hi)
-        hit = np.flatnonzero((vals >= lo) & (vals <= hi))
+        hi = conv(b, end=True) if b.strip() else math.inf
+        if time and is_date(b):  # a date ending a range covers its whole period (see parse_time)
+            hit = np.flatnonzero((vals >= lo) & (vals < hi))
+        else:
+            lo, hi = min(lo, hi), max(lo, hi)
+            hit = np.flatnonzero((vals >= lo) & (vals <= hi))
         if not hit.size:
+            ends = np.array([np.nanmin(vals), np.nanmax(vals)])
+            first, last = decode_time(coord, ends) if time else [fmt_num(v) for v in ends]
             raise NcGazeError(
-                f"--sel {dim}={spec}: no values in range "
-                f"(coordinate spans {fmt_num(np.nanmin(vals))} … {fmt_num(np.nanmax(vals))})"
+                f"--sel {dim}={spec}: no values in range (coordinate spans {first} … {last})"
             )
         return slice(int(hit[0]), int(hit[-1]) + 1, 1)
     return int(np.nanargmin(np.abs(vals - conv(spec))))
@@ -109,9 +126,16 @@ def build_index(var, group, isel: dict[str, str], sel: dict[str, str]) -> list:
     for flag, mapping in (("isel", isel), ("sel", sel)):
         for dim, spec in mapping.items():
             if dim not in dims:
+                aux = group.variables.get(dim)
+                hint = (  # e.g. --sel lat_rho=29 on a curvilinear grid
+                    f"; {dim} is a coordinate along {', '.join(aux.dimensions)}, "
+                    f"select by index along those"
+                    if aux is not None and aux.ndim and set(aux.dimensions) <= set(dims)
+                    else ""
+                )
                 raise NcGazeError(
                     f"--{flag}: {var.name!r} has no dimension {dim!r} "
-                    f"(its dimensions: {', '.join(dims) or 'none'})"
+                    f"(its dimensions: {', '.join(dims) or 'none'}){hint}"
                 )
             i = dims.index(dim)
             if flag == "isel":
@@ -139,5 +163,82 @@ def read_subset(var, index: list, limit: int) -> tuple[np.ndarray, list, int]:
         for i in kept:
             start, stop, step = index[i].indices(var.shape[i])
             index[i] = slice(start, stop, step * stride)
-    data = as_float(var[tuple(index)] if index else var[...])
-    return data, index, stride
+    return read(var, index), index, stride
+
+
+SLAB = 1 << 22  # elements read at once when thinning a strided selection
+# Some OPeNDAP servers (NOAA PSL) cut off large responses, and libnetcdf then fills the rest
+# with zeros without raising. Requests of a few MB stay well under where that starts (~10 MB).
+DAP_REQUEST_BYTES = 4_000_000
+
+
+def dap_slab(var) -> int | None:
+    """Elements one OPeNDAP request may carry for `var`, or None for files and Zarr stores."""
+    if not isinstance(var, netCDF4.Variable):
+        return None
+    try:
+        remote = is_url(var.group().filepath())
+    except ValueError:  # an in-memory dataset has no path
+        return None
+    return max(1, DAP_REQUEST_BYTES // getattr(var.dtype, "itemsize", 8)) if remote else None
+
+
+def dap_get(var, key):
+    """var[key], retrying an OPeNDAP request the server refused after a run of others.
+
+    NOAA PSL answers "NetCDF: Access failure" now and then partway through a long series of
+    requests; the same request succeeds moments later.
+    """
+    for wait in (1, 3, None):
+        try:
+            return var[key]
+        except RuntimeError:
+            if wait is None or not dap_slab(var):
+                raise
+            time.sleep(wait)
+
+
+def read(var, index: list, slab: int = SLAB) -> np.ndarray:
+    """var[index] as floats (NaN where missing).
+
+    netCDF's own strided reads fetch element by element and can take minutes on a large
+    chunked file. Read unstrided slabs of at most ~`slab` elements instead and thin them
+    in memory, splitting the selection along its outermost strided dimension. OPeNDAP reads
+    are split into small requests even when unstrided (see DAP_REQUEST_BYTES).
+    """
+    if not index:
+        return as_float(var[...])
+    if not isinstance(var, netCDF4.Variable):
+        # Zarr reads strided selections chunk by chunk, and a single read keeps a remote
+        # store's download limit applied to the whole selection rather than to each slab.
+        return as_float(var[tuple(index)])
+    dap = dap_slab(var)
+    if dap:
+        slab = min(slab, dap)
+    steps = [ix.step if isinstance(ix, slice) else 1 for ix in index]
+    whole = [slice(ix.start, ix.stop) if isinstance(ix, slice) else ix for ix in index]
+    sizes = [
+        slice_len(w, n) if isinstance(w, slice) else 1
+        for w, n in zip(whole, var.shape, strict=True)
+    ]
+    strided = any(s not in (None, 1) for s in steps)
+    if not strided and (not dap or math.prod(sizes) <= slab):
+        return as_float(dap_get(var, tuple(index)))
+    if math.prod(sizes) <= slab:
+        thin = tuple(slice(None, None, ix.step) for ix in index if isinstance(ix, slice))
+        return as_float(dap_get(var, tuple(whole)))[thin].copy()  # copy: don't keep the slab alive
+    k = next((i for i, s in enumerate(steps) if s not in (None, 1)), None)
+    if k is None:  # an unstrided OPeNDAP read: split along the outermost dimension that can
+        k = next(i for i, ix in enumerate(index) if isinstance(ix, slice) and sizes[i] > 1)
+    axis = sum(isinstance(ix, slice) for ix in index[:k])  # where dimension k lands
+    start, stop, step = index[k].indices(var.shape[k])
+    rest = math.prod(sizes) // sizes[k]
+    if rest * step <= slab:  # several positions along k fit in one slab
+        run = slab // rest // step * step
+        parts = [
+            read(var, [*index[:k], slice(a, min(a + run, stop), step), *index[k + 1 :]], slab)
+            for a in range(start, stop, run)
+        ]
+        return np.concatenate(parts, axis=axis)
+    parts = [read(var, [*index[:k], p, *index[k + 1 :]], slab) for p in range(start, stop, step)]
+    return np.stack(parts, axis=axis)
