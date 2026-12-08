@@ -152,8 +152,14 @@ TOOLS = [
             },
             "output": {
                 "type": "string",
-                "description": "Where to save the PNG (must end in "
-                ".png). Default: ~/.cache/ncgaze/plots/.",
+                "description": "Where to save the PNG (must end in .png; an existing file is "
+                "refused unless overwrite is true). Default: a new file in "
+                "~/.cache/ncgaze/plots/.",
+            },
+            "overwrite": {
+                "type": "boolean",
+                "description": "Replace the output file if it already exists (default false). "
+                "Only set this when the user asked to replace that file.",
             },
             "ascii": {"type": "boolean", "description": "Include the ASCII plot (default true)."},
         },
@@ -173,13 +179,15 @@ def plot_dir() -> Path:
     return Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "ncgaze" / "plots"
 
 
-def _png_path(output: str | None, variable: str) -> Path:
+def _png_path(output: str | None, variable: str, overwrite: bool = False) -> Path:
     if output:
         path = Path(os.path.expanduser(output)).resolve()
         if path.suffix.lower() != ".png":
             raise NcGazeError("output must be a .png path")
         if not path.parent.is_dir():
             raise NcGazeError(f"folder does not exist: {path.parent}")
+        if path.exists() and not overwrite:
+            raise NcGazeError(_exists_message(path))
         return path
     folder = plot_dir()
     folder.mkdir(parents=True, exist_ok=True)
@@ -189,6 +197,14 @@ def _png_path(output: str | None, variable: str) -> Path:
         n += 1
         path = folder / f"{stem}-{n}.png"
     return path
+
+
+def _exists_message(path: Path) -> str:
+    return (
+        f"{path} already exists and was left unchanged. Choose another output path, omit "
+        f"output to save a new file in {plot_dir()}, or pass overwrite=true if the user "
+        f"asked to replace this file."
+    )
 
 
 def ascii_plot(group, var, opts: PlotOptions) -> str:
@@ -519,10 +535,14 @@ class Toolbox:
         robust: bool = False,
         output: str | None = None,
         ascii: bool = True,
+        overwrite: bool = False,
     ) -> Result:
         from .figure import render
 
         group, var = self._variable(variable)
+        # A model could name a user's file by mistake: only an explicit JSON true replaces it.
+        overwrite = overwrite is True
+        path = _png_path(output, variable, overwrite)  # before rendering, to fail fast
         opts = PlotOptions(
             mode=kind,
             cmap=cmap,
@@ -531,8 +551,11 @@ class Toolbox:
             isel=parse_assignments([str(isel)] if isel else []),
         )
         png, caption = render(group, var, opts)
-        path = _png_path(output, variable)
-        path.write_bytes(png)
+        try:  # exclusive create: a file that appeared while rendering is not replaced either
+            with open(path, "wb" if overwrite else "xb") as f:
+                f.write(png)
+        except FileExistsError:
+            raise NcGazeError(_exists_message(path)) from None
         text = f"{caption}\nPNG saved to {path}"
         if ascii:
             text += "\n\n" + ascii_plot(group, var, opts)

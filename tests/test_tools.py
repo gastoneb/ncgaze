@@ -113,7 +113,8 @@ def test_plot_returns_a_png_and_ascii(box, tmp_path):
     r = box.call("plot", {"variable": "tas", "isel": "time=0", "output": str(out)})
     assert not r.is_error and r.image.startswith(PNG) and out.read_bytes() == r.image
     assert f"PNG saved to {out.resolve()}" in r.text and "\x1b[" not in r.text
-    r = box.call("plot", {"variable": "tas", "isel": "time=0", "output": str(out), "ascii": False})
+    out2 = tmp_path / "tas2.png"
+    r = box.call("plot", {"variable": "tas", "isel": "time=0", "output": str(out2), "ascii": False})
     assert "PNG saved" in r.text and "|" not in r.text  # no ASCII plot
     assert "must be a .png" in error(
         box.call("plot", {"variable": "tas", "output": str(tmp_path / "x.txt")})
@@ -123,6 +124,20 @@ def test_plot_returns_a_png_and_ascii(box, tmp_path):
 def test_plot_default_location(box, tmp_path, monkeypatch):
     pytest.importorskip("matplotlib")
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
-    r = box.call("plot", {"variable": "flow", "isel": "station=0"})
-    saved = list((tmp_path / "ncgaze" / "plots").glob("*-flow.png"))
-    assert not r.is_error and len(saved) == 1 and saved[0].read_bytes() == r.image
+    first = box.call("plot", {"variable": "flow", "isel": "station=0"})
+    r = box.call("plot", {"variable": "flow", "isel": "station=1"})  # always a new file
+    saved = sorted((tmp_path / "ncgaze" / "plots").glob("*-flow*.png"))
+    assert not first.is_error and not r.is_error and len(saved) == 2
+    assert {p.read_bytes() for p in saved} == {first.image, r.image}
+
+
+def test_plot_never_replaces_a_file_unless_asked(box, tmp_path):
+    pytest.importorskip("matplotlib")
+    out = tmp_path / "mine.png"
+    out.write_bytes(b"the user's figure")
+    args = {"variable": "tas", "isel": "time=0", "output": str(out), "ascii": False}
+    assert "already exists" in error(box.call("plot", args))
+    assert "already exists" in error(box.call("plot", {**args, "overwrite": "true"}))  # not a bool
+    assert out.read_bytes() == b"the user's figure"
+    r = box.call("plot", {**args, "overwrite": True})
+    assert not r.is_error and out.read_bytes() == r.image
