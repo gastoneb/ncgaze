@@ -20,7 +20,7 @@ import numpy as np
 from rich.console import Console
 
 from . import NcGazeError
-from .coords import attr, dim_labels, find_coord, is_numeric, json_safe
+from .coords import attr, dim_labels, find_coord, fmt_num, geo_coords, is_numeric, json_safe
 from .describe import classify, coord_summary, describe_file, describe_variable, find_variable
 from .selection import build_index, parse_assignments, read, slice_len
 from .view import PlotOptions, show
@@ -51,6 +51,19 @@ def _num(x):
     if not math.isfinite(x):
         return None
     return float(f"{x:.6g}")
+
+
+def _aux_value(value) -> str:
+    """An auxiliary coordinate value as text: a station name, or a rounded number."""
+    if isinstance(value, bytes):
+        return value.decode(errors="replace")
+    if isinstance(value, np.ndarray) and value.dtype.kind == "S":
+        return b"".join(value.tolist()).decode(errors="replace").strip()
+    if np.ma.is_masked(value):
+        return "missing"
+    if isinstance(value, (float, np.floating, np.ndarray)):
+        return fmt_num(float(value))
+    return str(value)
 
 
 def _tool(name: str, description: str, properties: dict, required: list[str] | None = None) -> dict:
@@ -245,6 +258,7 @@ class Toolbox:
                             if "coordinate" in by_name.get(d["name"], {})
                             else {}
                         ),
+                        **({"lat_lon_variables": d["geo"]["variables"]} if "geo" in d else {}),
                     }
                     for d in g["dimensions"]
                 ],
@@ -308,18 +322,26 @@ class Toolbox:
         positions = {i: np.arange(var.shape[i])[index[i]] for i in kept}
         return index, kept, data, positions
 
-    def _aux(self, group, var) -> dict[str, list]:
-        """1-D auxiliary coordinates named in the variable's `coordinates` attribute, by dim."""
-        out: dict[str, list] = {}
+    def _aux(self, group, var) -> dict:
+        """Auxiliary coordinates to report with a location: 1-D ones named in the variable's
+        `coordinates` attribute or giving latitude/longitude, keyed by their dimension, and
+        2-D latitude/longitude (curvilinear grids), keyed by their dimensions as a tuple."""
+        out: dict = {}
+        found = []
         for name in str(attr(var, "coordinates", "") or "").split():
             g = group
             while g is not None and name not in g.variables:
                 g = g.parent
-            if g is None:
-                continue
-            aux = g.variables[name]
+            if g is not None:
+                found.append(g.variables[name])
+        for c in geo_coords(group):
+            if all(c is not f for f in found):
+                found.append(c)
+        for aux in found:
             if aux.ndim == 1 and aux.dimensions[0] in var.dimensions:
                 out.setdefault(aux.dimensions[0], []).append(aux)
+            elif aux.ndim > 1 and set(aux.dimensions) <= set(var.dimensions):
+                out.setdefault(tuple(aux.dimensions), []).append(aux)
         return out
 
     def _label(self, group, dim: str, pos: int, aux: dict) -> str:
@@ -330,11 +352,7 @@ class Toolbox:
             text = labels[0] + (f" {units}" if units else "") + f" (index {pos})"
         for a in aux.get(dim, []):
             value = a[pos]
-            if isinstance(value, bytes):
-                value = value.decode(errors="replace")
-            elif isinstance(value, np.ndarray) and value.dtype.kind == "S":
-                value = b"".join(value.tolist()).decode(errors="replace").strip()
-            text += f", {a.name}={value}"
+            text += f", {a.name}={_aux_value(value)}"
         return text
 
     def _describe_selection(self, group, var, index, aux) -> dict:
@@ -355,16 +373,19 @@ class Toolbox:
 
     def _location(self, group, var, kept, positions, data_shape, flat_index, aux) -> dict:
         unravel = np.unravel_index(flat_index, data_shape)
-        return {
-            var.dimensions[i]: self._label(group, var.dimensions[i], int(positions[i][u]), aux)
-            for i, u in zip(kept, unravel, strict=True)
-        }
+        at = {var.dimensions[i]: int(positions[i][u]) for i, u in zip(kept, unravel, strict=True)}
+        out = {dim: self._label(group, dim, pos, aux) for dim, pos in at.items()}
+        for dims, coords in aux.items():  # 2-D coordinates, e.g. lat_rho and lon_rho
+            if isinstance(dims, tuple) and all(d in at for d in dims):
+                for c in coords:
+                    out[c.name] = _aux_value(c[tuple(at[d] for d in dims)])
+        return out
 
     # --- tools ----------------------------------------------------------------------
 
     def tool_describe_variable(self, variable: str) -> dict:
         group, var = find_variable(self.ds, None, str(variable))
-        info = describe_variable(var, classify(group)[var.name], stats=False)
+        info = describe_variable(var, classify(group)[var.name], stats=False, coords=True)
         info.pop("storage", None)
         coords = {}
         for dim in var.dimensions:
@@ -373,9 +394,9 @@ class Toolbox:
                 coord_summary(c) if c is not None and is_numeric(c) else "no coordinate variable"
             )
         info["coordinates"] = coords
-        aux = self._aux(group, var)
-        if aux:
-            info["auxiliary_coordinates"] = {d: [a.name for a in v] for d, v in aux.items()}
+        aux = {d: [a.name for a in v] for d, v in self._aux(group, var).items() if d in coords}
+        if aux:  # 1-D; 2-D ones are in geo_coordinates, with their ranges
+            info["auxiliary_coordinates"] = aux
         return info
 
     def tool_stats(self, variable: str, sel: str | None = None, isel: str | None = None) -> dict:

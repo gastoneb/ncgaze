@@ -177,7 +177,7 @@ def run(args: argparse.Namespace, console: Console) -> int:
         n = int(np.prod(var.shape, dtype=np.int64))
         want_stats = args.stats or (n <= AUTO_STATS_LIMIT and not args.plot_only)
         with _spinner(console, "reading…", not args.json):
-            info = describe_variable(var, kind, stats=want_stats)
+            info = describe_variable(var, kind, stats=want_stats, coords=True)
         if args.json:
             _dump(info)
             return 0

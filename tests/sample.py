@@ -95,3 +95,23 @@ def make_sample(path: str) -> str:
         q.long_name = "Forecast discharge"
         q[:] = 100 + 40 * np.sin(np.arange(48) / 6)
     return path
+
+
+def make_curvilinear(path: str) -> str:
+    """A ROMS-like curvilinear grid: 2-D lat/lon, latitude increasing with y, no 1-D coords."""
+    with netCDF4.Dataset(path, "w") as ds:
+        ds.createDimension("time", 2)
+        ds.createDimension("y", 4)
+        ds.createDimension("x", 5)
+        y, x = np.mgrid[0:4, 0:5]
+        lat = ds.createVariable("lat", "f8", ("y", "x"))
+        lat.units = "degree_north"
+        lat[:] = 40 + y + 0.1 * x
+        lon = ds.createVariable("lon", "f8", ("y", "x"))
+        lon.standard_name = "longitude"
+        lon[:] = -90 + x - 0.1 * y
+        temp = ds.createVariable("temp", "f4", ("time", "y", "x"))
+        temp.units = "degC"
+        temp.coordinates = "lat lon"
+        temp[:] = np.stack([10 * y + x, 10 * y + x + 100])
+    return path

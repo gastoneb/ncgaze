@@ -216,6 +216,39 @@ def find_coord(group, dim: str):
     return None
 
 
+_LAT_UNITS = {"degrees_north", "degree_north", "degrees_n", "degree_n", "degreesn", "degreen"}
+_LON_UNITS = {"degrees_east", "degree_east", "degrees_e", "degree_e", "degreese", "degreee"}
+
+
+def geo_kind(var) -> str | None:
+    """'lat' or 'lon' for a latitude or longitude variable (by standard_name or units)."""
+    name = str(attr(var, "standard_name", "") or "").lower()
+    units = str(attr(var, "units", "") or "").lower()
+    if name in ("latitude", "grid_latitude") or units in _LAT_UNITS:
+        return "lat"
+    if name in ("longitude", "grid_longitude") or units in _LON_UNITS:
+        return "lon"
+    return None
+
+
+def geo_coords(group) -> list:
+    """Latitude/longitude variables that are not dimension coordinates, latitude first.
+
+    These are the 2-D coordinates of curvilinear grids (ROMS lat_rho, rasm yc) and the
+    1-D cell or node coordinates of meshes and station lists. Parent groups are searched too.
+    """
+    found: dict = {}
+    g = group
+    while g is not None:
+        for name, v in g.variables.items():
+            if name in found or not v.ndim or v.dimensions == (name,) or not is_numeric(v):
+                continue
+            if geo_kind(v):
+                found[name] = v
+        g = g.parent
+    return sorted(found.values(), key=lambda v: geo_kind(v) != "lat")
+
+
 def label_variable(group, dim: str):
     """A 1-D string variable along `dim` (e.g. station_name), searching up through parents."""
     g = group

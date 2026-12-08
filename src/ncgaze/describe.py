@@ -15,6 +15,7 @@ from .coords import (
     decode_time,
     describe_step,
     find_coord,
+    geo_coords,
     is_numeric,
     is_time,
     label_variable,
@@ -171,7 +172,24 @@ def coord_summary(var) -> dict:
     return out
 
 
-def describe_variable(var, kind: str, stats: bool = False) -> dict:
+def geo_summary(var) -> list[dict]:
+    """The variable's latitude/longitude coordinates that are not 1-D dimension coordinates
+    (2-D curvilinear, mesh or station coordinates), with their ranges."""
+    out = []
+    for c in geo_coords(var.group()):
+        if not set(c.dimensions) <= set(var.dimensions):
+            continue
+        entry = {"name": c.name, "dimensions": list(c.dimensions)}
+        entry["units"] = str(attr(c, "units", "") or "")
+        n = int(np.prod(c.shape, dtype=np.int64))
+        values = as_float(c[...]) if n <= 5_000_000 else np.array([])  # skip huge ones
+        if np.isfinite(values).any():
+            entry["min"], entry["max"] = float(np.nanmin(values)), float(np.nanmax(values))
+        out.append(entry)
+    return out
+
+
+def describe_variable(var, kind: str, stats: bool = False, coords: bool = False) -> dict:
     shape = [int(s) for s in var.shape]
     d = {
         "name": var.name,
@@ -187,6 +205,10 @@ def describe_variable(var, kind: str, stats: bool = False) -> dict:
         d["size_bytes"] = int(np.prod(shape, dtype=np.int64)) * var.dtype.itemsize
     if kind == "coord" and is_numeric(var):
         d["coordinate"] = coord_summary(var)
+    if coords and kind != "coord":
+        geo = geo_summary(var)
+        if geo:
+            d["geo_coordinates"] = geo
     if stats and is_numeric(var):
         try:
             d["stats"] = compute_stats(var)
@@ -198,6 +220,9 @@ def describe_variable(var, kind: str, stats: bool = False) -> dict:
 def _dimension(group, name: str, dim) -> dict:
     out = {"name": name, "size": len(dim), "unlimited": dim.isunlimited()}
     if find_coord(group, name) is None:
+        geo = [c for c in geo_coords(group) if name in c.dimensions]
+        if geo:  # 2-D (curvilinear) or mesh/station latitude and longitude along this dimension
+            out["geo"] = {"variables": [c.name for c in geo], "ndim": max(c.ndim for c in geo)}
         labels = label_variable(group, name)
         if labels is not None:  # e.g. station_name along station
             out["labels"] = {

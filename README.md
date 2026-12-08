@@ -81,7 +81,9 @@ ncgaze mcp                          # tools for Claude Code, Copilot, ... (optio
 - File format, size, and the headline global attributes.
 - Dimensions, flagging unlimited ones. For each dimension: its coordinate range, decoded
   to dates for CF time axes, and its spacing (`Δ 0.25`, `1 day`, `monthly`, `irregular`).
-  Dimensions labelled by names, such as stations, show the names.
+  Dimensions labelled by names, such as stations, show the names. Dimensions without a
+  coordinate variable name the latitude/longitude variables along them, such as the 2-D
+  `lat_rho`/`lon_rho` of a curvilinear ocean grid or the cell centres of a mesh.
 - Variables with dimensions, shape, type and units. CF auxiliary variables (bounds,
   `coordinates`, `grid_mapping`) are tagged `aux`. Nested groups are shown recursively.
 - `-s` reads every variable block by block (memory stays bounded) for statistics.
@@ -91,7 +93,14 @@ ncgaze mcp                          # tools for Claude Code, Copilot, ... (optio
 - A plot chosen by how many dimensions are left after selection:
   - 0 → the value
   - 1 → a braille line plot
-  - 2 or more → a colour map, north up, with square grid cells
+  - 2 or more → a colour map, north up, with square grid cells (stretched when the array is
+    very elongated)
+- Curvilinear grids are drawn in index space, not reprojected: the title gives the ranges
+  of the 2-D latitude and longitude over the plotted region, and north is up when the 2-D
+  latitude shows which way that is. The variable details list the 2-D coordinates with
+  their ranges. Unstructured meshes (UGRID, MPAS, ICON) are not drawn as maps: a variable on
+  mesh cells is plotted against the cell index, as a line or histogram (or a map of cells
+  against time or level).
 - `--plot hist` draws a histogram instead.
 
 ![maps](docs/media/map.gif)

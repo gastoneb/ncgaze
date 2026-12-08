@@ -8,7 +8,7 @@ import pytest
 
 from ncgaze.tools import NAMES, Toolbox
 
-from sample import make_sample
+from sample import make_curvilinear, make_sample
 
 PNG = b"\x89PNG\r\n\x1a\n"
 
@@ -135,3 +135,22 @@ def test_results_are_strict_json(tmp_path):
         d.createVariable("v", "f4", ("x",), fill_value=np.float32(np.nan))[:] = [1, 2, 3]
         r = Toolbox(d, str(path)).call("describe_variable", {"variable": "v"})
     assert '"_FillValue": null' in r.text and "NaN" not in r.text
+
+
+def test_curvilinear_locations_and_plot(tmp_path):
+    path = make_curvilinear(str(tmp_path / "curvi.nc"))
+    with netCDF4.Dataset(path) as d:
+        box = Toolbox(d, path)
+        r = ok(box.call("stats", {"variable": "temp", "isel": "time=1"}))
+        assert r["max_at"] == {"y": "index 3", "x": "index 4", "lat": "43.4", "lon": "-86.3"}
+        info = ok(box.call("describe_variable", {"variable": "temp"}))
+        lat = info["geo_coordinates"][0]
+        assert (lat["name"], lat["dimensions"], lat["min"], lat["max"]) == (
+            "lat",
+            ["y", "x"],
+            40,
+            43.4,
+        )
+        pytest.importorskip("matplotlib")
+        r = box.call("plot", {"variable": "temp", "output": str(tmp_path / "t.png")})
+        assert "2-D coordinates: lat 40 … 43.4 degree_north" in r.text

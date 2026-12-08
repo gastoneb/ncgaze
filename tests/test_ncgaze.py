@@ -11,7 +11,7 @@ from ncgaze.cli import main
 from ncgaze.selection import parse_assignments, parse_isel, read
 from ncgaze.stats import blocks, compute_stats
 
-from sample import make_sample
+from sample import make_curvilinear, make_sample
 
 
 @pytest.fixture(scope="session")
@@ -244,3 +244,15 @@ def test_elongated_map_keeps_every_row():
     data = np.tile(np.arange(5400.0), (6, 1))  # e.g. 6 times × 5400 mesh cells
     lines = heatmap(data, vmin=0, vmax=5400, cmap="viridis", max_width=80, max_rows=20, ascii=True)
     assert sum("|" in line.plain for line in lines) == 6
+
+
+def test_curvilinear_grid(tmp_path, capsys):
+    path = make_curvilinear(str(tmp_path / "curvi.nc"))
+    code, out, _ = run(capsys, path)
+    assert code == 0 and "lat/lon in lat, lon (2-D)" in out
+    code, out, _ = run(capsys, path, "temp", "--ascii")
+    assert code == 0
+    assert "2-D coordinate  lat (y, x)  40 → 43.4 degree_north" in out
+    assert "y: y  x: x  2-D coordinates: lat 40 … 43.4 degree_north, lon -90.3 … -86" in out
+    rows = [line.split("|")[0].strip() for line in out.splitlines() if "|" in line]
+    assert rows[0] == "3" and rows[-1] == "0"  # latitude grows with y: drawn north up
