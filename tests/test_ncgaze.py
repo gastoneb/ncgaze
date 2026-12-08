@@ -279,3 +279,10 @@ def test_empty_calendar_attribute_means_standard(tmp_path, capsys):
         t[:] = [0, 5]
     code, out, _ = run(capsys, path)
     assert code == 0 and "2018-04-28 00:00 → 2018-04-28 05:00" in out
+
+
+def test_two_point_axis_has_no_middle_label():
+    from ncgaze.plot import lineplot
+
+    lines = lineplot(np.array([1.0, 2.0]), max_width=40, max_rows=3, ascii=True, xlabels=["1", "7"])
+    assert lines[-1].plain.split() == ["1", "7"]  # was "1 7 7": the last label mid-axis
