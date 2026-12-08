@@ -1,5 +1,6 @@
 # ncgaze
 
+[![PyPI](https://img.shields.io/pypi/v/ncgaze)](https://pypi.org/project/ncgaze/)
 [![CI](https://github.com/gastoneb/ncgaze/actions/workflows/ci.yml/badge.svg)](https://github.com/gastoneb/ncgaze/actions/workflows/ci.yml)
 
 **See what's inside a NetCDF or Zarr file in seconds, without leaving the terminal.**
@@ -40,6 +41,28 @@ means writing code.
   plots, without writing analysis code. Change a model, rerun it, and have the agent check
   the output, maps included. It works with a local model through Ollama too.
 - **Scriptable.** `--json` prints the overview for pipelines.
+
+## Install
+
+Try it without installing anything, with [uv](https://docs.astral.sh/uv/) or
+[pipx](https://pipx.pypa.io):
+
+```
+uvx ncgaze data.nc
+pipx run ncgaze data.nc
+```
+
+Or install the `ncgaze` command:
+
+```
+uv tool install ncgaze       # or: pipx install ncgaze, or: pip install ncgaze
+```
+
+No compiler or system NetCDF library is needed: the netCDF4 wheels include them. ncgaze
+runs on Linux, macOS and Windows with Python 3.10 or newer. Optional extras add Zarr
+stores (`zarr`), the MCP server (`mcp`) and PNG output (`png`): for example
+`uv tool install 'ncgaze[zarr,mcp]'`, or `uvx --from 'ncgaze[zarr]' ncgaze store.zarr`.
+(Zarr support on Python 3.15 waits on wheels from numcodecs, a zarr dependency.)
 
 ## Quick start
 
@@ -94,7 +117,7 @@ ncgaze mcp                          # tools for Claude Code, Copilot, ... (optio
 | `--vmin`, `--vmax`, `--robust` | fix the colour scale, or scale to the 2nd–98th percentile |
 | `--width`, `--height` | plot size (default: the terminal) |
 | `--ascii`, `--color always\|never` | plain ASCII (automatic when piped or `NO_COLOR` is set), or force colour |
-| `--png FILE` | also save the plot as a PNG image (matplotlib; `pip install 'ncgaze[png]'`) |
+| `--png FILE` | also save the plot as a PNG image (needs the `png` extra) |
 
 Very large selections are plotted from a strided read; the plot title says so.
 
@@ -140,10 +163,13 @@ have shown that.
 
 ![plot returned to Claude Code](docs/media/mcp-plot.png)
 
+No separate install is needed: the client starts the server through `uvx`, which fetches
+ncgaze the first time (a few seconds) and reuses it afterwards.
+
 **Claude Code**
 
 ```
-claude mcp add ncgaze -- ncgaze mcp
+claude mcp add ncgaze -- uvx --from 'ncgaze[mcp]' ncgaze mcp
 ```
 
 **GitHub Copilot in VS Code** (agent mode): add `.vscode/mcp.json` to your workspace.
@@ -151,14 +177,17 @@ claude mcp add ncgaze -- ncgaze mcp
 ```json
 {
   "servers": {
-    "ncgaze": { "type": "stdio", "command": "ncgaze", "args": ["mcp"] }
+    "ncgaze": {
+      "type": "stdio",
+      "command": "uvx",
+      "args": ["--from", "ncgaze[mcp]", "ncgaze", "mcp"]
+    }
   }
 }
 ```
 
-Other clients (Copilot CLI, Claude Desktop, Cursor) take the same command: `ncgaze mcp`
-over stdio. If ncgaze lives in a pixi environment rather than on your `PATH`, use the full
-path to the executable, e.g. `/path/to/ncgaze/.pixi/envs/mcp/bin/ncgaze`.
+Other clients (Copilot CLI, Claude Desktop, Cursor) take the same command over stdio. If
+you installed ncgaze with the `mcp` extra, `ncgaze mcp` works in place of the `uvx` command.
 Relative paths in questions resolve against the server's working directory, which is
 normally the folder the client was started in.
 
@@ -176,9 +205,10 @@ prompt is slow to process without a GPU. In a test on a CPU, Claude Code on `qwe
 the ncgaze tools and reported their numbers correctly, but took 11 minutes and answered about
 the wrong variable. Use the largest model your hardware runs comfortably.
 
-## Install and develop
+## Develop
 
-With [pixi](https://pixi.sh) (the native NetCDF/HDF5 libraries come from conda-forge):
+The development environments use [pixi](https://pixi.sh), with the native NetCDF/HDF5
+libraries from conda-forge:
 
 ```
 pixi run ncgaze data.nc
@@ -188,11 +218,12 @@ pixi run -e mcp ncgaze mcp            # the MCP server (adds mcp and matplotlib)
 pixi run -e docs demos                # re-record the GIFs (VHS); demos map to record one tape
 ```
 
-Or with pip: `pip install -e '.[zarr,mcp]'`. The extras: `zarr` for Zarr stores, `png` for
-`--png` (matplotlib), `mcp` for `ncgaze mcp`, which includes matplotlib, and `test`.
+Or with pip: `pip install -e '.[test,zarr,mcp]'`, then `pytest`.
 
-CI runs the lint, the pixi environment, and a plain pip install at Python 3.10 and 3.14, on
-Linux, macOS and Windows.
+CI runs the lint, the pixi environment, a plain pip install at Python 3.10 and 3.14 on Linux,
+macOS and Windows, and a package build. To release, bump `__version__` in
+`src/ncgaze/__init__.py` and push a matching tag (`git tag v0.1.1 && git push --tags`): the
+release workflow tests the built wheel and publishes it to PyPI.
 
 The GIFs come from `docs/tapes/*.tape`, recorded with [VHS](https://github.com/charmbracelet/vhs)
 against a dataset from `docs/demo_data.py`: real land, sea and elevation (the SRTM15+ relief,

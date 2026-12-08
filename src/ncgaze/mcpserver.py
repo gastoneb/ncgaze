@@ -166,7 +166,11 @@ def main(argv: list[str]) -> int:
     try:
         import mcp  # noqa: F401
     except ImportError:
-        print("ncgaze mcp needs the MCP SDK: pip install 'ncgaze[mcp]'", file=sys.stderr)
+        print(
+            "ncgaze mcp needs the mcp extra: pip install 'ncgaze[mcp]', "
+            "or run it as: uvx --from 'ncgaze[mcp]' ncgaze mcp",
+            file=sys.stderr,
+        )
         return 2
     with contextlib.suppress(KeyboardInterrupt):
         asyncio.run(serve())

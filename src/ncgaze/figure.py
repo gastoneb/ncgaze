@@ -1,4 +1,4 @@
-"""PNG figures with matplotlib (optional: pip install 'ncgaze[png]').
+"""PNG figures with matplotlib (the optional png extra).
 
 The same selection and choices as the terminal plots (view.prepare): plot type by the number
 of free dimensions, north up, positive=down axes drawn downward, and the same colour scale.
@@ -24,7 +24,10 @@ def _matplotlib():
     try:
         from matplotlib.figure import Figure
     except ImportError:
-        raise NcGazeError("PNG plots need matplotlib: pip install 'ncgaze[png]'") from None
+        raise NcGazeError(
+            "PNG plots need the png extra: pip install 'ncgaze[png]', "
+            "or run: uvx --from 'ncgaze[png]' ncgaze ..."
+        ) from None
     return Figure
 
 

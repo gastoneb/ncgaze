@@ -43,7 +43,8 @@ def open_zarr(path: str) -> ZarrDataset:
         import zarr
     except ImportError:
         raise NcGazeError(
-            "reading Zarr stores needs the zarr package: pip install 'ncgaze[zarr]'"
+            "reading Zarr stores needs the zarr extra: pip install 'ncgaze[zarr]', "
+            "or run: uvx --from 'ncgaze[zarr]' ncgaze STORE"
         ) from None
     if not os.path.exists(path.rstrip("/" + os.sep)):
         raise FileNotFoundError(2, "No such file or directory", path)

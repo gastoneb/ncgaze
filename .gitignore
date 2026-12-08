@@ -6,3 +6,6 @@ __pycache__/
 !.pixi/config.toml
 # generated demo data (pixi run -e docs demo-data)
 docs/demo/
+# build output
+build/
+dist/
