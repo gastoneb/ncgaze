@@ -11,6 +11,7 @@ import io
 import json
 import math
 import os
+import re
 import warnings
 from datetime import datetime
 from pathlib import Path
@@ -66,6 +67,14 @@ VARIABLE = {
 }
 SEL = {"type": "string", "description": SEL_HELP}
 ISEL = {"type": "string", "description": ISEL_HELP}
+WEIGHTS = {
+    "type": "string",
+    "enum": ["auto", "area", "none"],
+    "description": "Weights for mean and std. auto (default): cell areas if the variable's "
+    "CF cell_measures names an area variable in the file, else cos(latitude) when averaging "
+    "over a latitude dimension, else none. area: like auto, but an error if neither applies. "
+    "none: plain averages over grid points.",
+}
 
 TOOLS = [
     _tool(
@@ -83,15 +92,21 @@ TOOLS = [
     _tool(
         "stats",
         "Exact count, missing, min, max, mean, std and median over a selection of a variable, "
-        "plus the coordinates where the min and max occur.",
-        {"variable": VARIABLE, "sel": SEL, "isel": ISEL},
+        "plus the coordinates where the min and max occur. Mean and std are area-weighted "
+        "by default: by cell areas, or by cos(latitude) on latitude-longitude grids (see "
+        "weights); min, max and median are not. The result's 'weighting' field says which "
+        "weights were used.",
+        {"variable": VARIABLE, "sel": SEL, "isel": ISEL, "weights": WEIGHTS},
         ["variable"],
     ),
     _tool(
         "reduce",
         "Aggregate a selection over some dimensions and return the values along the remaining "
         "ones (at most 500), with the min and max of the result. E.g. a domain-mean time "
-        "series: over=['lat','lon']; a time-mean map of a small region: over=['time'].",
+        "series: over=['lat','lon']; a time-mean map of a small region: over=['time']. "
+        "mean and std are area-weighted when 'over' includes latitude or the dimensions of "
+        "the variable's cell areas (see weights); sum, min, max, median and count never are. "
+        "The result's 'weighting' field says which weights were used.",
         {
             "variable": VARIABLE,
             "over": {
@@ -106,6 +121,7 @@ TOOLS = [
             },
             "sel": SEL,
             "isel": ISEL,
+            "weights": WEIGHTS,
         },
         ["variable", "over"],
     ),
@@ -205,6 +221,33 @@ def _exists_message(path: Path) -> str:
         f"output to save a new file in {plot_dir()}, or pass overwrite=true if the user "
         f"asked to replace this file."
     )
+
+
+LATITUDE_UNITS = {"degrees_north", "degree_north", "degrees_n", "degree_n", "degreesn", "degreen"}
+
+
+def _is_latitude(c) -> bool:
+    units = str(attr(c, "units", "") or "").strip().lower()
+    return is_numeric(c) and (attr(c, "standard_name") == "latitude" or units in LATITUDE_UNITS)
+
+
+def _find_in_parents(group, name: str):
+    while group is not None and name not in group.variables:
+        group = group.parent
+    return None if group is None else group.variables[name]
+
+
+def _weighted_mean_std(data: np.ndarray, w: np.ndarray, axis):
+    """Weighted mean and (population) std over `axis`, giving missing values zero weight."""
+    w = np.broadcast_to(w, data.shape)
+    ok = np.isfinite(data) & np.isfinite(w)
+    w = np.where(ok, w, 0.0)
+    x = np.where(ok, data, 0.0)
+    total = w.sum(axis=axis, keepdims=True)
+    with np.errstate(invalid="ignore", divide="ignore"):  # no valid values: NaN, reported as null
+        mean = (w * x).sum(axis=axis, keepdims=True) / total
+        var = (w * (x - mean) ** 2).sum(axis=axis, keepdims=True) / total
+    return mean.squeeze(axis), np.sqrt(var).squeeze(axis)
 
 
 def ascii_plot(group, var, opts: PlotOptions) -> str:
@@ -375,6 +418,54 @@ class Toolbox:
             for i, u in zip(kept, unravel, strict=True)
         }
 
+    def _weights(self, group, var, index, kept, positions, over, mode):
+        """Weights for averaging the selected data over the dimensions `over`, and a label.
+
+        The weights broadcast against the selected data. Weights that do not vary along any
+        dimension in `over` would not change the result, so they are not used or reported.
+        """
+        if mode not in WEIGHTS["enum"]:
+            raise NcGazeError(f"weights must be one of {', '.join(WEIGHTS['enum'])}")
+        if mode == "none":
+            return None, "none"
+        kept_dims = [var.dimensions[i] for i in kept]
+        # CF cell areas: the exact answer, and right on any grid, including curvilinear ones.
+        m = re.search(r"\barea:\s*(\S+)", str(attr(var, "cell_measures", "") or ""))
+        area = _find_in_parents(group, m[1]) if m else None
+        if (
+            area is not None
+            and is_numeric(area)
+            and set(area.dimensions) <= set(var.dimensions)
+            and set(area.dimensions) & set(over)
+        ):
+            sub = tuple(index[var.dimensions.index(d)] for d in area.dimensions)
+            a = as_float(area[sub])
+            a_dims = [
+                d for d, ix in zip(area.dimensions, sub, strict=True) if isinstance(ix, slice)
+            ]
+            a = a.transpose(sorted(range(a.ndim), key=lambda k: kept_dims.index(a_dims[k])))
+            shape = [len(positions[i]) if var.dimensions[i] in a_dims else 1 for i in kept]
+            return a.reshape(shape), f"cell area ({area.name})"
+        # On a regular latitude-longitude grid a cell's area is proportional to cos(latitude).
+        aux = self._aux(group, var)
+        for axis, i in enumerate(kept):
+            dim = var.dimensions[i]
+            if dim not in over:
+                continue
+            for c in (find_coord(group, dim), *aux.get(dim, [])):
+                if c is not None and _is_latitude(c):
+                    lat = as_float(c[:])[positions[i]]
+                    w = np.clip(np.cos(np.deg2rad(lat)), 0, None)  # cos(±90°) may be -6e-17
+                    shape = [-1 if j == axis else 1 for j in range(len(kept))]
+                    return w.reshape(shape), "cos(latitude)"
+        if mode == "area":
+            raise NcGazeError(
+                f"no area weights for {var.name} over {', '.join(over) or 'no dimensions'}: "
+                f"it has no cell_measures area variable in this file, and none of these "
+                f"dimensions has a latitude coordinate. Use weights='none' for plain averages."
+            )
+        return None, "none"
+
     # --- tools ----------------------------------------------------------------------
 
     def tool_describe_variable(self, variable: str) -> dict:
@@ -393,9 +484,17 @@ class Toolbox:
             info["auxiliary_coordinates"] = {d: [a.name for a in v] for d, v in aux.items()}
         return info
 
-    def tool_stats(self, variable: str, sel: str | None = None, isel: str | None = None) -> dict:
+    def tool_stats(
+        self,
+        variable: str,
+        sel: str | None = None,
+        isel: str | None = None,
+        weights: str = "auto",
+    ) -> dict:
         group, var = self._variable(variable)
         index, kept, data, positions = self._select(group, var, sel, isel)
+        all_dims = [var.dimensions[i] for i in kept]
+        w, weighting = self._weights(group, var, index, kept, positions, all_dims, weights)
         aux = self._aux(group, var)
         flat = data.ravel()
         ok = np.isfinite(flat)
@@ -403,6 +502,7 @@ class Toolbox:
             "variable": var.name,
             "units": str(attr(var, "units", "") or ""),
             "selection": self._describe_selection(group, var, index, aux),
+            "weighting": weighting,
             "count": int(flat.size),
             "valid": int(ok.sum()),
             "missing": int(flat.size - ok.sum()),
@@ -410,11 +510,14 @@ class Toolbox:
         }
         if ok.any():
             valid = flat[ok]
+            mean, std = (
+                (valid.mean(), valid.std()) if w is None else _weighted_mean_std(data, w, None)
+            )
             out.update(
                 min=_num(valid.min()),
                 max=_num(valid.max()),
-                mean=_num(valid.mean()),
-                std=_num(valid.std()),
+                mean=_num(mean),
+                std=_num(std),
                 median=_num(np.median(valid)),
             )
             if data.ndim:
@@ -433,6 +536,7 @@ class Toolbox:
         how: str = "mean",
         sel: str | None = None,
         isel: str | None = None,
+        weights: str = "auto",
     ) -> dict:
         funcs = {
             "mean": np.nanmean,
@@ -445,6 +549,8 @@ class Toolbox:
         }
         if how not in funcs:
             raise NcGazeError(f"how must be one of {', '.join(funcs)}")
+        if weights not in WEIGHTS["enum"]:
+            raise NcGazeError(f"weights must be one of {', '.join(WEIGHTS['enum'])}")
         if isinstance(over, str):
             over = [d.strip() for d in over.split(",") if d.strip()]
         group, var = self._variable(variable)
@@ -457,9 +563,18 @@ class Toolbox:
                 f"selection are {', '.join(kept_dims) or 'none'}"
             )
         axes = tuple(kept_dims.index(d) for d in over)
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", RuntimeWarning)  # all-NaN slices
-            result = np.asarray(funcs[how](data, axis=axes), dtype=float)
+        # Only averages are weighted: a sum stays a sum (an area integral is another quantity).
+        w, weighting = (
+            self._weights(group, var, index, kept, positions, over, weights)
+            if how in ("mean", "std")
+            else (None, "none")
+        )
+        if w is not None:
+            result = _weighted_mean_std(data, w, axes)[how == "std"]
+        else:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", RuntimeWarning)  # all-NaN slices
+                result = np.asarray(funcs[how](data, axis=axes), dtype=float)
         remaining = [i for i in kept if var.dimensions[i] not in over]
         if result.size > MAX_POINTS:
             raise NcGazeError(
@@ -472,6 +587,7 @@ class Toolbox:
             "units": str(attr(var, "units", "") or ""),
             "how": how,
             "over": over,
+            "weighting": weighting,
             "selection": self._describe_selection(group, var, index, aux),
             "dims": [var.dimensions[i] for i in remaining],
         }
