@@ -1,0 +1,160 @@
+import json
+import math
+
+import netCDF4
+import numpy as np
+import pytest
+
+from ncgaze import NcGazeError
+from ncgaze.cli import main
+from ncgaze.selection import parse_assignments, parse_isel
+from ncgaze.stats import blocks, compute_stats
+
+from sample import make_sample
+
+
+@pytest.fixture(scope="session")
+def sample(tmp_path_factory):
+    return make_sample(str(tmp_path_factory.mktemp("data") / "sample.nc"))
+
+
+@pytest.fixture(autouse=True)
+def wide_terminal(monkeypatch):
+    monkeypatch.setenv("COLUMNS", "160")
+    monkeypatch.setenv("LINES", "50")
+
+
+def run(capsys, *argv):
+    code = main([str(a) for a in argv])
+    out, err = capsys.readouterr()
+    return code, out, err
+
+
+def test_overview(sample, capsys):
+    code, out, _ = run(capsys, sample)
+    assert code == 0
+    for text in ("NETCDF4", "Dimensions", "time", "unlimited", "2000-01-16 12:00 →",
+                 "monthly", "-87.5 → 87.5", "Δ 5", "tas", "Near-surface air temperature",
+                 "time_bnds aux", "crs aux", "station_name aux", "group /forecast",
+                 "Global attributes", "use -a", "Galt, Winnipeg, Hope, Mission (station_name)"):
+        assert text in out, text
+
+
+def test_overview_stats_match_numpy(sample, capsys):
+    code, out, _ = run(capsys, sample, "-s", "--json")
+    assert code == 0
+    info = json.loads(out)
+    tas = next(v for v in info["root"]["variables"] if v["name"] == "tas")
+    with netCDF4.Dataset(sample) as ds:
+        ref = ds["tas"][:].astype(np.float64)
+    assert tas["stats"]["missing"] == int(ref.mask.sum())
+    assert math.isclose(tas["stats"]["mean"], float(ref.mean()), rel_tol=1e-9)
+    assert math.isclose(tas["stats"]["std"], float(ref.std()), rel_tol=1e-6)
+    kinds = {v["name"]: v["kind"] for v in info["root"]["variables"]}
+    assert kinds["lat"] == "coord" and kinds["time_bnds"] == "aux" and kinds["tas"] == "data"
+
+
+def test_map_ascii(sample, capsys):
+    code, out, _ = run(capsys, sample, "tas", "--width", "80")
+    assert code == 0
+    assert "time = 2000-01-16 12:00 [0]" in out
+    assert "y: lat [degrees_north]" in out
+    lines = out.splitlines()
+    north = next(i for i, l in enumerate(lines) if l.strip().startswith("87.5 |"))
+    south = next(i for i, l in enumerate(lines) if l.strip().startswith("-87.5 |"))
+    assert north < south  # ascending latitude is flipped so north is up
+    assert "@" in out and "." in out
+
+
+def test_map_color_halfblocks(sample, capsys):
+    code, out, _ = run(capsys, sample, "anomaly", "--color", "always", "--width", "60")
+    assert code == 0
+    assert "▀" in out and "\x1b[" in out
+
+
+def test_sel_by_value_and_date(sample, capsys):
+    code, out, _ = run(capsys, sample, "ua", "--sel", "time=2000-03-10,lev=500")
+    assert code == 0
+    assert "time = 2000-03-15 12:00 [2]" in out and "lev = 500 hPa [2]" in out
+
+
+def test_line_plot(sample, capsys):
+    code, out, _ = run(capsys, sample, "tas", "--sel", "lat=45,lon=280", "--ascii")
+    assert code == 0
+    assert "along time" in out and "*" in out
+
+
+def test_line_auto_picks_other_dims(sample, capsys):
+    code, out, _ = run(capsys, sample, "tas", "--plot", "line", "--ascii")
+    assert code == 0
+    assert "chosen automatically" in out
+
+
+def test_group_variable_and_time_axis(sample, capsys):
+    code, out, _ = run(capsys, sample, "q")  # found in /forecast without a path
+    assert code == 0
+    assert "/forecast/q" in out and "2000-06-01 00:00" in out
+
+
+def test_histogram(sample, capsys):
+    code, out, _ = run(capsys, sample, "flow", "--plot", "hist", "--bins", "5", "--ascii")
+    assert code == 0
+    assert "histogram of 24 values" in out and "#" in out
+
+
+def test_scalar_and_strings(sample, capsys):
+    assert run(capsys, sample, "crs")[1].count("value") == 1
+    code, out, _ = run(capsys, sample, "station_name")
+    assert code == 0 and "'Winnipeg'" in out
+
+
+def test_errors(sample, capsys):
+    code, _, err = run(capsys, sample, "tass")
+    assert code == 2 and "did you mean tas" in err
+    code, _, err = run(capsys, sample, "tas", "--isel", "depth=0")
+    assert code == 2 and "no dimension 'depth'" in err
+    code, _, err = run(capsys, sample, "flow", "--isel", "time=0", "--plot", "map")
+    assert code == 2 and "map needs two dimensions" in err
+    code, _, err = run(capsys, sample.replace("sample", "missing"))
+    assert code == 2
+
+
+def test_parse_selection():
+    assert parse_assignments(["time=0,lev=2", "lat=1:3"]) == {"time": "0", "lev": "2", "lat": "1:3"}
+    assert parse_isel("t", "-1", 6) == 5
+    assert parse_isel("t", "::2", 6) == slice(0, 6, 2)
+    with pytest.raises(NcGazeError):
+        parse_isel("t", "6", 6)
+
+
+@pytest.mark.parametrize("shape", [(), (7,), (5, 3), (4, 6, 5), (3, 0, 2)])
+def test_blocks_tile_exactly(shape):
+    seen = np.zeros(shape, dtype=int)
+    for idx in blocks(shape, limit=7):
+        seen[idx if idx else ...] += 1
+    assert (seen == 1).all()
+
+
+def test_stats_blockwise(tmp_path):
+    path = tmp_path / "big.nc"
+    data = np.random.default_rng(1).normal(10, 3, size=(13, 17, 11))
+    data[2, 3, :] = np.nan
+    with netCDF4.Dataset(path, "w") as ds:
+        for name, n in zip("abc", data.shape):
+            ds.createDimension(name, n)
+        v = ds.createVariable("v", "f8", ("a", "b", "c"))
+        v[:] = data
+        s = compute_stats(v, limit=50)
+    ok = data[np.isfinite(data)]
+    assert s["missing"] == 11
+    assert math.isclose(s["mean"], ok.mean(), rel_tol=1e-12)
+    assert math.isclose(s["std"], ok.std(), rel_tol=1e-9)
+    assert s["min"] == ok.min() and s["max"] == ok.max()
+
+
+def test_sel_by_station_label_and_plot_only(sample, capsys):
+    code, out, _ = run(capsys, sample, "flow", "--sel", "station=winnipeg", "-P", "--ascii")
+    assert code == 0 and "station = Winnipeg [1]" in out and "along time" in out
+    assert "attributes" not in out  # -P skips the details panel
+    code, _, err = run(capsys, sample, "flow", "--sel", "station=Toronto")
+    assert code == 2 and "matches none of the station_name labels (Galt, Winnipeg" in err

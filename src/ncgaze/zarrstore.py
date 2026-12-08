@@ -1,0 +1,248 @@
+"""Read Zarr stores through the same small API ncgaze uses from netCDF4.
+
+ZarrDataset / ZarrGroup / ZarrVariable mimic the parts of netCDF4.Dataset / Group /
+Variable that the rest of the code touches (variables, dimensions, groups, attributes,
+masked-and-scaled reads), so describe, stats, plots and the agent work unchanged.
+
+Dimension names follow xarray's conventions: the `_ARRAY_DIMENSIONS` attribute (Zarr v2)
+or `dimension_names` metadata (Zarr v3). Masking and unpacking follow netCDF4-python:
+_FillValue, missing_value and valid_* are masked, then scale_factor/add_offset applied.
+"""
+
+from __future__ import annotations
+
+import base64
+import math
+import os
+
+import numpy as np
+
+from . import NcGazeError
+
+ZARR_MARKERS = (".zgroup", ".zarray", ".zmetadata", "zarr.json")
+INTERNAL_ATTRS = {"_ARRAY_DIMENSIONS", "_FillValue", "_NCZARR_ATTR", "_nczarr_array",
+                  "_nczarr_group", "_nczarr_superblock"}
+
+
+def is_zarr(path: str) -> bool:
+    p = path.rstrip("/")
+    if p.endswith(".zarr"):
+        return True
+    return os.path.isdir(p) and any(os.path.exists(os.path.join(p, m)) for m in ZARR_MARKERS)
+
+
+def open_zarr(path: str) -> "ZarrDataset":
+    try:
+        import zarr
+    except ImportError:
+        raise NcGazeError("reading Zarr stores needs the zarr package: "
+                             "pip install 'ncgaze[zarr]'") from None
+    if not os.path.exists(path.rstrip("/")):
+        raise FileNotFoundError(2, "No such file or directory", path)
+    try:
+        node = zarr.open(path.rstrip("/"), mode="r")
+    except Exception as e:
+        raise NcGazeError(f"cannot open Zarr store {path}: {e}") from None
+    return ZarrDataset(path, node)
+
+
+class ZarrDimension:
+    def __init__(self, name: str, size: int):
+        self.name, self.size = name, size
+
+    def __len__(self) -> int:
+        return self.size
+
+    def isunlimited(self) -> bool:
+        return False
+
+
+def _zarr_format(node) -> int:
+    return int(getattr(getattr(node, "metadata", None), "zarr_format", 2) or 2)
+
+
+class ZarrGroup:
+    def __init__(self, node, name: str, parent: "ZarrGroup | None", path: str):
+        self._node, self.name, self.parent, self.path = node, name, parent, path
+        self.variables: dict[str, ZarrVariable] = {}
+        self.dimensions: dict[str, ZarrDimension] = {}
+        self.groups: dict[str, ZarrGroup] = {}
+        self._attrs = {k: v for k, v in dict(node.attrs).items() if k not in INTERNAL_ATTRS}
+        arrays = sorted(node.arrays(), key=lambda kv: kv[0])
+        for array_name, array in arrays:
+            self._add(ZarrVariable(array, array_name, self))
+        for group_name, sub in sorted(node.groups(), key=lambda kv: kv[0]):
+            child = f"/{group_name}" if path == "/" else f"{path}/{group_name}"
+            self.groups[group_name] = ZarrGroup(sub, group_name, self, child)
+
+    def _add(self, var: "ZarrVariable") -> None:
+        self.variables[var.name] = var
+        for dim, size in zip(var.dimensions, var.shape):
+            if dim not in self.dimensions and self._inherited(dim) is None:
+                self.dimensions[dim] = ZarrDimension(dim, int(size))
+        # Coordinate variables first, in the order their dimensions appear.
+        self.dimensions = dict(sorted(self.dimensions.items(),
+                                      key=lambda kv: kv[0] not in self.variables))
+
+    def _inherited(self, dim: str):
+        g = self.parent
+        while g is not None:
+            if dim in g.dimensions:
+                return g.dimensions[dim]
+            g = g.parent
+        return None
+
+    def ncattrs(self) -> list[str]:
+        return list(self._attrs)
+
+    def getncattr(self, name: str):
+        return self._attrs[name]
+
+    def __getitem__(self, name: str) -> "ZarrVariable":
+        return self.variables[name]
+
+
+class ZarrDataset(ZarrGroup):
+    def __init__(self, source: str, node):
+        import zarr
+        self.data_model = f"ZARR v{_zarr_format(node)}"
+        self.disk_format = "ZARR"
+        if isinstance(node, zarr.Array):  # a store holding a single array
+            self._node, self.name, self.parent, self.path = node, "/", None, "/"
+            self.variables, self.dimensions, self.groups, self._attrs = {}, {}, {}, {}
+            self._add(ZarrVariable(node, os.path.basename(source.rstrip("/")).removesuffix(".zarr")
+                                   or "data", self))
+        else:
+            super().__init__(node, "/", None, "/")
+
+    def close(self) -> None:
+        pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc) -> bool:
+        return False
+
+
+def _decode_fill(value, dtype: np.dtype):
+    """xarray stores float _FillValue in Zarr v3 attributes as base64 of the raw bytes."""
+    if isinstance(value, str) and dtype.kind in "fc":
+        try:
+            raw = base64.b64decode(value, validate=True)
+            return np.frombuffer(raw, dtype=f"<f{len(raw)}")[0].item()
+        except (ValueError, TypeError):
+            return value
+    return value
+
+
+class ZarrVariable:
+    def __init__(self, array, name: str, group: ZarrGroup):
+        self._array, self.name, self._group = array, name, group
+        attrs = dict(array.attrs)
+        dims = attrs.get("_ARRAY_DIMENSIONS") or getattr(getattr(array, "metadata", None),
+                                                         "dimension_names", None)
+        xarray_style = dims is not None
+        dims = list(dims or [None] * array.ndim)
+        self.dimensions = tuple(d if d else f"{name}_dim_{i}" for i, d in enumerate(dims))
+        self.shape = tuple(int(n) for n in array.shape)
+        self.ndim = len(self.shape)
+        self.dtype = array.dtype
+        if self.dtype.kind in "UOT":
+            self.dtype = str  # like netCDF4's variable-length strings
+
+        fill = _decode_fill(attrs["_FillValue"], array.dtype) if "_FillValue" in attrs else None
+        if fill is None and xarray_style and _zarr_format(array) == 2:
+            fill = array.fill_value  # xarray treats Zarr v2 fill_value as _FillValue
+        self._fill = fill if self.is_numeric else None
+        self._attrs = {k: v for k, v in attrs.items() if k not in INTERNAL_ATTRS}
+        if self._fill is not None:
+            self._attrs = {"_FillValue": _py(self._fill), **self._attrs}
+
+    @property
+    def is_numeric(self) -> bool:
+        return isinstance(self.dtype, np.dtype) and self.dtype.kind in "biuf"
+
+    @property
+    def size(self) -> int:
+        return math.prod(self.shape)
+
+    def group(self) -> ZarrGroup:
+        return self._group
+
+    def ncattrs(self) -> list[str]:
+        return list(self._attrs)
+
+    def getncattr(self, name: str):
+        return self._attrs[name]
+
+    def chunking(self):
+        chunks = getattr(self._array, "chunks", None)
+        return [int(c) for c in chunks] if chunks else "contiguous"
+
+    def filters(self) -> dict:
+        codecs = []
+        has_plural = hasattr(type(self._array), "compressors")  # zarr 3; `compressor` is zarr 2
+        for attr in ("filters", "compressors" if has_plural else "compressor"):
+            value = getattr(self._array, attr, None)
+            if value is None:
+                continue
+            codecs.extend(value if isinstance(value, (list, tuple)) else [value])
+        names = {}
+        for c in codecs:
+            name = (getattr(c, "codec_name", None) or getattr(c, "codec_id", None)
+                    or type(c).__name__.lower().removesuffix("codec"))
+            names[str(name).split(".")[-1]] = True
+        return names
+
+    def __getitem__(self, key):
+        if not isinstance(key, tuple):
+            key = (key,)
+        fancy = any(isinstance(k, (list, np.ndarray)) for k in key)
+        raw = np.asarray(self._array.oindex[key] if fancy else self._array[key])
+        if not self.is_numeric:
+            return raw
+        return mask_and_scale(raw, self._attrs, self._fill)
+
+
+def _py(value):
+    return value.item() if isinstance(value, np.generic) else value
+
+
+def mask_and_scale(raw: np.ndarray, attrs: dict, fill) -> np.ma.MaskedArray:
+    """netCDF4-python's default behaviour: mask fill/missing/out-of-range, then unpack."""
+    mask = np.zeros(raw.shape, dtype=bool)
+    candidates = [] if fill is None else [fill]
+    missing = attrs.get("missing_value")
+    if missing is not None:
+        candidates += list(np.atleast_1d(missing))
+    with np.errstate(invalid="ignore", over="ignore"):
+        for value in candidates:
+            if isinstance(value, float) and math.isnan(value):
+                if raw.dtype.kind == "f":
+                    mask |= np.isnan(raw)
+                continue
+            try:
+                mask |= raw == np.asarray(value).astype(raw.dtype)
+            except (OverflowError, ValueError, TypeError):
+                pass
+        vrange = attrs.get("valid_range")
+        vmin = vrange[0] if vrange is not None and len(vrange) == 2 else attrs.get("valid_min")
+        vmax = vrange[1] if vrange is not None and len(vrange) == 2 else attrs.get("valid_max")
+        if vmin is not None:
+            mask |= raw < vmin
+        if vmax is not None:
+            mask |= raw > vmax
+    data = np.ma.masked_array(raw, mask=mask)
+    scale, offset = attrs.get("scale_factor"), attrs.get("add_offset")
+    if scale is not None or offset is not None:
+        data = data * (1 if scale is None else scale) + (0 if offset is None else offset)
+    return data
+
+
+def open_dataset(path: str):
+    """Open a NetCDF file (or OPeNDAP URL) with netCDF4, or a Zarr store with the adapter."""
+    if is_zarr(path):
+        return open_zarr(path)
+    import netCDF4
+    return netCDF4.Dataset(path, "r")

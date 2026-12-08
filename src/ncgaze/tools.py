@@ -1,0 +1,392 @@
+"""The tools a model calls to inspect a dataset. Every number an answer uses should come from one.
+
+All tools are bounded (they refuse selections too large to read or return) and only read the
+data; `plot` also writes the PNG it returns. `Toolbox.call` never raises: failures come back as
+an error result the model can read and act on. `ncgaze mcp` serves these tools over MCP.
+"""
+
+from __future__ import annotations
+
+import io
+import json
+import math
+import os
+import warnings
+from datetime import datetime
+from pathlib import Path
+from typing import NamedTuple
+
+import numpy as np
+from rich.console import Console
+
+from . import NcGazeError
+from .coords import as_float, attr, dim_labels, find_coord, is_numeric
+from .describe import classify, coord_summary, describe_file, describe_variable, find_variable
+from .selection import build_index, parse_assignments, slice_len
+from .view import PlotOptions, show
+
+MAX_READ = 50_000_000   # values a tool may read for one exact computation
+MAX_POINTS = 500        # values a tool may return to the model
+MAX_RESULT_CHARS = 12_000
+MAX_OVERVIEW_CHARS = 8_000
+
+SEL_HELP = ("Select by coordinate value, comma-separated DIM=VALUE pairs. A single value picks "
+            "the nearest point ('lat=45.5', 'time=2001-07-01'); 'a..b' picks an inclusive range "
+            "('lat=40..60, time=2001-01-01..2001-06-30'). Dimensions labelled by names "
+            "(e.g. stations) accept a name: 'station=Cedar Creek'. Omit to use the whole variable.")
+ISEL_HELP = ("Select by integer index, comma-separated DIM=INDEX pairs: 'time=0', 'time=-1' "
+             "(last), 'lev=2:5' (slice). Needed for dimensions without a coordinate variable.")
+
+
+def _num(x):
+    """Round to 6 significant digits for compact, readable JSON; NaN/inf become None."""
+    if x is None:
+        return None
+    x = float(x)
+    if not math.isfinite(x):
+        return None
+    return float(f"{x:.6g}")
+
+
+def _tool(name: str, description: str, properties: dict, required: list[str] | None = None) -> dict:
+    return {"name": name, "description": description,
+            "input_schema": {"type": "object", "properties": properties,
+                             "required": required or []}}
+
+
+VARIABLE = {"type": "string", "description": "Variable name or group path, e.g. 'tas' or 'forecast/q'."}
+SEL = {"type": "string", "description": SEL_HELP}
+ISEL = {"type": "string", "description": ISEL_HELP}
+
+TOOLS = [
+    _tool("overview",
+          "Structure of a file: format, global attributes, dimensions with coordinate ranges "
+          "and spacing, and every variable with its dimensions, shape, units and description.",
+          {}),
+    _tool("describe_variable",
+          "Attributes, dimensions, coordinate ranges and auxiliary coordinates of one variable.",
+          {"variable": VARIABLE}, ["variable"]),
+    _tool("stats",
+          "Exact count, missing, min, max, mean, std and median over a selection of a variable, "
+          "plus the coordinates where the min and max occur.",
+          {"variable": VARIABLE, "sel": SEL, "isel": ISEL}, ["variable"]),
+    _tool("reduce",
+          "Aggregate a selection over some dimensions and return the values along the remaining "
+          "ones (at most 500), with the min and max of the result. E.g. a domain-mean time "
+          "series: over=['lat','lon']; a time-mean map of a small region: over=['time'].",
+          {"variable": VARIABLE,
+           "over": {"type": "array", "items": {"type": "string"},
+                    "description": "Dimensions to aggregate over."},
+           "how": {"type": "string", "enum": ["mean", "sum", "min", "max", "std", "median", "count"],
+                   "description": "Aggregation (default mean). 'count' counts valid values."},
+           "sel": SEL, "isel": ISEL},
+          ["variable", "over"]),
+    _tool("top_values",
+          "The n largest (or smallest) values in a selection, each with its coordinates.",
+          {"variable": VARIABLE,
+           "n": {"type": "integer", "description": "How many values (default 5, max 50)."},
+           "largest": {"type": "boolean", "description": "True for largest (default), false for smallest."},
+           "sel": SEL, "isel": ISEL},
+          ["variable"]),
+    _tool("plot",
+          "Plot a selection: a colour map for 2-D data, a line plot for 1-D (bars for named "
+          "categories such as stations), or a histogram. Returns a PNG image you can look at, "
+          "saved to a file whose path is given, plus an ASCII version for text-only displays. "
+          "Tell the user where the PNG is; show the ASCII plot in a code block if they cannot "
+          "see images.",
+          {"variable": VARIABLE,
+           "kind": {"type": "string", "enum": ["auto", "map", "line", "hist"],
+                    "description": "Plot type (default auto: line for 1-D, map for 2-D)."},
+           "sel": SEL, "isel": ISEL,
+           "cmap": {"type": "string", "enum": ["auto", "viridis", "rdbu", "blues", "gray"],
+                    "description": "Colour map for maps (default auto: rdbu for data centred "
+                                   "on zero, else viridis)."},
+           "robust": {"type": "boolean", "description": "Scale colours to the 2nd-98th "
+                                                        "percentile, ignoring outliers."},
+           "output": {"type": "string", "description": "Where to save the PNG (must end in "
+                                                       ".png). Default: ~/.cache/ncgaze/plots/."},
+           "ascii": {"type": "boolean", "description": "Include the ASCII plot (default true)."}},
+          ["variable"]),
+]
+NAMES = [t["name"] for t in TOOLS]
+
+
+class Result(NamedTuple):
+    text: str               # JSON for data tools; a caption and file path for plot
+    is_error: bool = False
+    image: bytes | None = None  # PNG
+
+
+def plot_dir() -> Path:
+    return Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "ncgaze" / "plots"
+
+
+def _png_path(output: str | None, variable: str) -> Path:
+    if output:
+        path = Path(os.path.expanduser(output)).resolve()
+        if path.suffix.lower() != ".png":
+            raise NcGazeError("output must be a .png path")
+        if not path.parent.is_dir():
+            raise NcGazeError(f"folder does not exist: {path.parent}")
+        return path
+    folder = plot_dir()
+    folder.mkdir(parents=True, exist_ok=True)
+    stem = f"{datetime.now():%Y%m%d-%H%M%S}-{variable.strip('/').replace('/', '_')}"
+    path, n = folder / f"{stem}.png", 1
+    while path.exists():
+        n += 1
+        path = folder / f"{stem}-{n}.png"
+    return path
+
+
+def ascii_plot(group, var, opts: PlotOptions) -> str:
+    out = io.StringIO()
+    console = Console(file=out, width=100, height=40, color_system=None, highlight=False)
+    show(console, group, var, PlotOptions(**{**opts.__dict__, "ascii": True}))
+    return out.getvalue().rstrip()
+
+
+class Toolbox:
+    """The tools, bound to one open dataset (netCDF4.Dataset or a Zarr store)."""
+
+    def __init__(self, ds, path: str):
+        self.ds = ds
+        self.path = path
+
+    def call(self, name: str, arguments: dict | None) -> Result:
+        fn = getattr(self, f"tool_{name}", None) if name in NAMES else None
+        if fn is None:
+            return Result(f"unknown tool {name!r}; available: {', '.join(NAMES)}", True)
+        try:
+            result = fn(**(arguments or {}))
+        except TypeError as e:
+            return Result(f"bad arguments for {name}: {e}", True)
+        except NcGazeError as e:
+            return Result(str(e), True)
+        except Exception as e:  # report and keep going; the model sees the failure
+            return Result(f"{type(e).__name__}: {e}", True)
+        if isinstance(result, Result):
+            return result
+        text = json.dumps(result)
+        if len(text) > MAX_RESULT_CHARS:
+            return Result(f"result too large ({len(text):,} characters); narrow the selection", True)
+        return Result(text)
+
+    def tool_overview(self) -> dict:
+        """Compact description of the whole file; attributes dropped if it gets too long."""
+        info = describe_file(self.path, self.ds, self.ds, stats=False)
+
+        def group(g: dict, attrs: bool) -> dict:
+            by_name = {v["name"]: v for v in g["variables"]}
+            out = {
+                "path": g["path"],
+                "dimensions": [
+                    {"name": d["name"], "size": d["size"],
+                     **({"unlimited": True} if d["unlimited"] else {}),
+                     **({"coordinate": by_name[d["name"]]["coordinate"]}
+                        if "coordinate" in by_name.get(d["name"], {}) else {})}
+                    for d in g["dimensions"]],
+                "variables": [
+                    {"path": v["path"], "kind": v["kind"], "dims": v["dimensions"],
+                     "shape": v["shape"], "dtype": v["dtype"],
+                     **{k: v["attributes"][k] for k in ("units", "long_name", "standard_name")
+                        if k in v["attributes"]}}
+                    for v in g["variables"]],
+                "groups": [group(sub, attrs) for sub in g["groups"]],
+            }
+            if attrs and g["attributes"]:
+                out["attributes"] = {k: str(val)[:200] for k, val in list(g["attributes"].items())[:20]}
+            return out
+
+        compact = {"file": info["file"], "format": info["format"], "root": group(info["root"], True)}
+        if len(json.dumps(compact)) > MAX_OVERVIEW_CHARS:
+            compact["root"] = group(info["root"], False)
+        return compact
+
+    # --- helpers --------------------------------------------------------------------
+
+    def _variable(self, variable: str):
+        group, var = find_variable(self.ds, None, str(variable))
+        if not is_numeric(var):
+            raise NcGazeError(f"{var.name!r} is not numeric ({var.dtype}); "
+                                 f"use describe_variable to see it")
+        return group, var
+
+    def _select(self, group, var, sel, isel):
+        index = build_index(var, group, parse_assignments([str(isel)] if isel else []),
+                            parse_assignments([str(sel)] if sel else []))
+        kept = [i for i, ix in enumerate(index) if isinstance(ix, slice)]
+        n = math.prod(slice_len(index[i], var.shape[i]) for i in kept)
+        if n > MAX_READ:
+            raise NcGazeError(f"selection has {n:,} values, more than the {MAX_READ:,} a tool "
+                                 f"may read; narrow it with sel/isel")
+        data = as_float(var[tuple(index)] if index else var[...])
+        positions = {i: np.arange(var.shape[i])[index[i]] for i in kept}
+        return index, kept, data, positions
+
+    def _aux(self, group, var) -> dict[str, list]:
+        """1-D auxiliary coordinates named in the variable's `coordinates` attribute, by dim."""
+        out: dict[str, list] = {}
+        for name in str(attr(var, "coordinates", "") or "").split():
+            g = group
+            while g is not None and name not in g.variables:
+                g = g.parent
+            if g is None:
+                continue
+            aux = g.variables[name]
+            if aux.ndim == 1 and aux.dimensions[0] in var.dimensions:
+                out.setdefault(aux.dimensions[0], []).append(aux)
+        return out
+
+    def _label(self, group, dim: str, pos: int, aux: dict) -> str:
+        if find_coord(group, dim) is None:
+            text = f"index {pos}"
+        else:
+            labels, units, _ = dim_labels(group, dim, [pos])
+            text = labels[0] + (f" {units}" if units else "") + f" (index {pos})"
+        for a in aux.get(dim, []):
+            value = a[pos]
+            if isinstance(value, bytes):
+                value = value.decode(errors="replace")
+            elif isinstance(value, np.ndarray) and value.dtype.kind == "S":
+                value = b"".join(value.tolist()).decode(errors="replace").strip()
+            text += f", {a.name}={value}"
+        return text
+
+    def _describe_selection(self, group, var, index, aux) -> dict:
+        out = {}
+        for i, (dim, ix) in enumerate(zip(var.dimensions, index)):
+            n = var.shape[i]
+            if not isinstance(ix, slice):
+                out[dim] = self._label(group, dim, ix, aux)
+                continue
+            r = range(*ix.indices(n))
+            if len(r) == n:
+                out[dim] = f"all {n}"
+            else:
+                first = self._label(group, dim, r[0], {})
+                last = self._label(group, dim, r[-1], {})
+                out[dim] = f"{len(r)} values: {first} … {last}"
+        return out
+
+    def _location(self, group, var, kept, positions, data_shape, flat_index, aux) -> dict:
+        unravel = np.unravel_index(flat_index, data_shape)
+        return {var.dimensions[i]: self._label(group, var.dimensions[i], int(positions[i][u]), aux)
+                for i, u in zip(kept, unravel)}
+
+    # --- tools ----------------------------------------------------------------------
+
+    def tool_describe_variable(self, variable: str) -> dict:
+        group, var = find_variable(self.ds, None, str(variable))
+        info = describe_variable(var, classify(group)[var.name], stats=False)
+        info.pop("storage", None)
+        coords = {}
+        for dim in var.dimensions:
+            c = find_coord(group, dim)
+            coords[dim] = coord_summary(c) if c is not None and is_numeric(c) else "no coordinate variable"
+        info["coordinates"] = coords
+        aux = self._aux(group, var)
+        if aux:
+            info["auxiliary_coordinates"] = {d: [a.name for a in v] for d, v in aux.items()}
+        return info
+
+    def tool_stats(self, variable: str, sel: str | None = None, isel: str | None = None) -> dict:
+        group, var = self._variable(variable)
+        index, kept, data, positions = self._select(group, var, sel, isel)
+        aux = self._aux(group, var)
+        flat = data.ravel()
+        ok = np.isfinite(flat)
+        out = {
+            "variable": var.name, "units": str(attr(var, "units", "") or ""),
+            "selection": self._describe_selection(group, var, index, aux),
+            "count": int(flat.size), "valid": int(ok.sum()), "missing": int(flat.size - ok.sum()),
+            "missing_percent": _num(100 * (1 - ok.mean())) if flat.size else None,
+        }
+        if ok.any():
+            valid = flat[ok]
+            out.update(min=_num(valid.min()), max=_num(valid.max()), mean=_num(valid.mean()),
+                       std=_num(valid.std()), median=_num(np.median(valid)))
+            if data.ndim:
+                out["min_at"] = self._location(group, var, kept, positions, data.shape,
+                                               int(np.nanargmin(data)), aux)
+                out["max_at"] = self._location(group, var, kept, positions, data.shape,
+                                               int(np.nanargmax(data)), aux)
+        return out
+
+    def tool_reduce(self, variable: str, over, how: str = "mean", sel: str | None = None,
+                    isel: str | None = None) -> dict:
+        funcs = {"mean": np.nanmean, "sum": np.nansum, "min": np.nanmin, "max": np.nanmax,
+                 "std": np.nanstd, "median": np.nanmedian,
+                 "count": lambda a, axis: np.isfinite(a).sum(axis=axis)}
+        if how not in funcs:
+            raise NcGazeError(f"how must be one of {', '.join(funcs)}")
+        if isinstance(over, str):
+            over = [d.strip() for d in over.split(",") if d.strip()]
+        group, var = self._variable(variable)
+        index, kept, data, positions = self._select(group, var, sel, isel)
+        kept_dims = [var.dimensions[i] for i in kept]
+        bad = [d for d in over if d not in kept_dims]
+        if bad:
+            raise NcGazeError(f"cannot reduce over {', '.join(bad)}: free dimensions after the "
+                                 f"selection are {', '.join(kept_dims) or 'none'}")
+        axes = tuple(kept_dims.index(d) for d in over)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)  # all-NaN slices
+            result = np.asarray(funcs[how](data, axis=axes), dtype=float)
+        remaining = [i for i in kept if var.dimensions[i] not in over]
+        if result.size > MAX_POINTS:
+            raise NcGazeError(f"result would have {result.size:,} values (limit {MAX_POINTS}); "
+                                 f"select a smaller range or reduce over more dimensions")
+        aux = self._aux(group, var)
+        out = {"variable": var.name, "units": str(attr(var, "units", "") or ""), "how": how,
+               "over": over, "selection": self._describe_selection(group, var, index, aux),
+               "dims": [var.dimensions[i] for i in remaining]}
+        if not remaining:
+            out["value"] = _num(result)
+            return out
+        out["coords"] = {var.dimensions[i]: [self._label(group, var.dimensions[i], int(p), aux)
+                                             for p in positions[i]] for i in remaining}
+        out["values"] = np.vectorize(_num, otypes=[object])(result).tolist()
+        if np.isfinite(result).any():
+            for key, fn in (("min", np.nanargmin), ("max", np.nanargmax)):
+                flat_index = int(fn(result))
+                out[key] = {"value": _num(result.ravel()[flat_index]),
+                            "at": self._location(group, var, remaining, positions, result.shape,
+                                                 flat_index, aux)}
+        return out
+
+    def tool_top_values(self, variable: str, n: int = 5, largest: bool = True,
+                        sel: str | None = None, isel: str | None = None) -> dict:
+        n = max(1, min(int(n), 50))
+        group, var = self._variable(variable)
+        index, kept, data, positions = self._select(group, var, sel, isel)
+        aux = self._aux(group, var)
+        flat = data.ravel()
+        valid = np.flatnonzero(np.isfinite(flat))
+        order = valid[np.argsort(flat[valid], kind="stable")]
+        picks = order[::-1][:n] if largest else order[:n]
+        return {
+            "variable": var.name, "units": str(attr(var, "units", "") or ""),
+            "selection": self._describe_selection(group, var, index, aux),
+            "largest" if largest else "smallest": [
+                {"value": _num(flat[i]),
+                 "at": self._location(group, var, kept, positions, data.shape, int(i), aux)}
+                for i in picks],
+        }
+
+    def tool_plot(self, variable: str, kind: str = "auto", sel: str | None = None,
+                  isel: str | None = None, cmap: str = "auto", robust: bool = False,
+                  output: str | None = None, ascii: bool = True) -> Result:
+        from .figure import render
+
+        group, var = self._variable(variable)
+        opts = PlotOptions(mode=kind, cmap=cmap, robust=bool(robust),
+                           sel=parse_assignments([str(sel)] if sel else []),
+                           isel=parse_assignments([str(isel)] if isel else []))
+        png, caption = render(group, var, opts)
+        path = _png_path(output, variable)
+        path.write_bytes(png)
+        text = f"{caption}\nPNG saved to {path}"
+        if ascii:
+            text += "\n\n" + ascii_plot(group, var, opts)
+        return Result(text, False, png)

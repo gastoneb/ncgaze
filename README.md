@@ -1,0 +1,198 @@
+# ncgaze
+
+**See what's inside a NetCDF or Zarr file in seconds, without leaving the terminal.**
+
+The usual tools each cover part of a first look. ncgaze puts it all in one command that
+works in any shell, including over SSH on an HPC login node.
+
+| | `ncdump` / NCO | CDO | ncview | Panoply | xarray | **ncgaze** |
+|---|:-:|:-:|:-:|:-:|:-:|:-:|
+| Works over plain SSH, no display | ✓ | ✓ | – | – | ~ | ✓ |
+| Coordinate ranges and decoded dates at a glance | – | ✓ | ~ | ~ | ✓ | ✓ |
+| Statistics per variable | ~ | ✓ | ~ | – | ✓ | ✓ |
+| Plots | – | – | ✓ | ✓ | ✓ | ✓ |
+| Select by coordinate value | ✓ | ✓ | – | – | ✓ | ✓ |
+| No code to write | ✓ | ✓ | ✓ | ✓ | – | ✓ |
+| Built-in MCP server for AI assistants | – | – | – | – | – | ✓ |
+
+✓ yes, ~ partly, – no. ncview and Panoply are graphical: they need X forwarding or a copy of
+the file on your desktop, and show coordinates and the data range only for the slice on
+screen. NCO computes statistics one operator at a time (`ncwa`, `ncap2`). xarray's text
+summary works in a terminal, but its plots need a display or a notebook, and every look
+means writing code.
+
+![overview](docs/media/overview.gif)
+
+## Why ncgaze
+
+- **The whole picture in one command.** Dimensions with decoded dates, ranges and spacing.
+  Variables with units and descriptions. With `-s`, min, max, mean, std and % missing.
+- **Plots without a GUI.** Colour maps, line plots and histograms drawn with Unicode blocks
+  and braille. They work over SSH and fall back to ASCII when output is piped.
+- **Select by meaning, not index.** `--sel time=2023-07-15`, `--sel lat=20..75`,
+  `--sel station="Cedar Creek"`.
+- **NetCDF and Zarr alike.** Local Zarr v2 and v3 stores open the same way, with fill values,
+  scale and offset applied.
+- **Your coding agent can see your data.** With `ncgaze mcp`, Claude Code, GitHub Copilot
+  and other MCP clients open NetCDF and Zarr files, compute exact statistics and look at real
+  plots, without writing analysis code. Change a model, rerun it, and have the agent check
+  the output, maps included. It works with a local model through Ollama too.
+- **Scriptable.** `--json` prints the overview for pipelines.
+
+## Quick start
+
+```
+ncgaze data.nc                      # overview: dimensions, coordinates, variables, attributes
+ncgaze data.nc -s                   # ... plus min / max / mean / std / % missing per variable
+ncgaze data.nc tas                  # one variable in detail, plus a colour map
+ncgaze store.zarr                   # Zarr v2 and v3 stores work the same way
+ncgaze data.nc --json               # the overview as JSON, for scripts
+ncgaze mcp                          # tools for Claude Code, Copilot, ... (optional)
+```
+
+## What it shows
+
+**Overview**
+- File format, size, and the headline global attributes.
+- Dimensions, flagging unlimited ones. For each dimension: its coordinate range, decoded
+  to dates for CF time axes, and its spacing (`Δ 0.25`, `1 day`, `monthly`, `irregular`).
+  Dimensions labelled by names, such as stations, show the names.
+- Variables with dimensions, shape, type and units. CF auxiliary variables (bounds,
+  `coordinates`, `grid_mapping`) are tagged `aux`. Nested groups are shown recursively.
+- `-s` reads every variable block by block (memory stays bounded) for statistics.
+
+**Variable view** (`ncgaze FILE VAR`; add `-P` to show only the plot)
+- Attributes, chunking and compression, and statistics.
+- A plot chosen by how many dimensions are left after selection:
+  - 0 → the value
+  - 1 → a braille line plot
+  - 2 or more → a colour map, north up, with square grid cells
+- `--plot hist` draws a histogram instead.
+
+![maps](docs/media/map.gif)
+
+## Selecting data
+
+```
+--isel time=-1                 by index (negative counts from the end)
+--isel lat=10:20,lon=::2       index slices
+--sel  time=2023-07-15         nearest coordinate value; dates follow the file's calendar
+--sel  lat=40..60              inclusive coordinate range (".." works for dates too)
+--sel  station="Cedar Creek"   by name, for dimensions labelled by a string variable
+```
+
+![series](docs/media/series.gif)
+
+## Plot options
+
+| option | effect |
+|---|---|
+| `-P`, `--plot-only` | skip the variable details |
+| `--cmap auto\|viridis\|rdbu\|blues\|gray` | `auto` uses diverging `rdbu` centred on 0 when the data straddles zero |
+| `--vmin`, `--vmax`, `--robust` | fix the colour scale, or scale to the 2nd–98th percentile |
+| `--width`, `--height` | plot size (default: the terminal) |
+| `--ascii`, `--color always\|never` | plain ASCII (automatic when piped or `NO_COLOR` is set), or force colour |
+| `--png FILE` | also save the plot as a PNG image (matplotlib; `pip install 'ncgaze[png]'`) |
+
+Very large selections are plotted from a strided read; the plot title says so.
+
+## Zarr
+
+Local Zarr v2 and v3 stores open through a small adapter over `zarr-python`. Dimensions
+come from xarray's conventions (`_ARRAY_DIMENSIONS` in v2, `dimension_names` in v3), and
+masking and unpacking follow netCDF4-python. Without dimension names, arrays get
+`<name>_dim_<i>`. Remote stores (`s3://`, `https://`) are not supported yet.
+
+![zarr](docs/media/zarr.gif)
+
+## Claude Code, Copilot and other MCP clients: `ncgaze mcp`
+
+`ncgaze mcp` serves the same tools over the [Model Context Protocol](https://modelcontextprotocol.io),
+so an assistant you already use can answer questions about your data. The assistant plans;
+ncgaze computes every number. No API key needed beyond the assistant's own.
+
+The tools, each taking a `path` so one server works for any file:
+- `overview`: dimensions with decoded coordinate ranges, variables, attributes
+- `describe_variable`
+- `stats`: also says where the minimum and maximum occur
+- `reduce`: mean, sum, etc. over chosen dimensions, such as a domain-mean time series
+- `top_values`: the largest or smallest values, with their coordinates
+- `plot`: returns a PNG image the model can look at, saves it to `~/.cache/ncgaze/plots/`
+  (or a path you name), and includes an ASCII version for text-only models and terminals
+
+All tools except `plot` are read-only. They never silently subsample: a selection too large
+to compute exactly is refused with a hint to narrow it, and errors come back as messages the
+model can act on. The server tells the model to take every number from a tool result.
+
+Seeing the plot matters. Asked to map January temperature over North America in the demo
+file and describe only what it could see, Claude Code (via this server) answered:
+
+> The North American continent stands out clearly in blue and dark blue against oceans that
+> shade from green to bright yellow. [...] I can pick out [...] the Gulf of Mexico as a bright
+> yellow bulge at the bottom centre [...] and Hudson Bay as a large green patch well inside
+> the cold blue land. One thing looks off: Hudson Bay comes out nearly as warm as the open
+> ocean, but in mid-January it would normally be frozen and cold.
+
+It was right: the demo's synthetic temperature has no sea ice. The statistics alone wouldn't
+have shown that.
+
+![plot returned to Claude Code](docs/media/mcp-plot.png)
+
+**Claude Code**
+
+```
+claude mcp add ncgaze -- ncgaze mcp
+```
+
+**GitHub Copilot in VS Code** (agent mode): add `.vscode/mcp.json` to your workspace.
+
+```json
+{
+  "servers": {
+    "ncgaze": { "type": "stdio", "command": "ncgaze", "args": ["mcp"] }
+  }
+}
+```
+
+Other clients (Copilot CLI, Claude Desktop, Cursor) take the same command: `ncgaze mcp`
+over stdio. If ncgaze lives in a pixi environment rather than on your `PATH`, use the full
+path to the executable, e.g. `/path/to/ncgaze/.pixi/envs/mcp/bin/ncgaze`.
+Relative paths in questions resolve against the server's working directory, which is
+normally the folder the client was started in.
+
+**Fully local, with Ollama.** Any MCP client that can use a local model works, and nothing
+leaves your machine. Ollama can start Claude Code (or Copilot CLI, VS Code, Codex and others)
+on a local model, and the `ncgaze` registration above carries over:
+
+```
+ollama launch claude --model qwen3:8b
+```
+
+Lighter clients such as [ollmcp](https://github.com/jonigl/mcp-client-for-ollama) also work.
+Small local models are much weaker at choosing tools than hosted ones, and Claude Code's long
+prompt is slow to process without a GPU. In a test on a CPU, Claude Code on `qwen3:8b` called
+the ncgaze tools and reported their numbers correctly, but took 11 minutes and answered about
+the wrong variable. Use the largest model your hardware runs comfortably.
+
+## Install and develop
+
+With [pixi](https://pixi.sh) (the native NetCDF/HDF5 libraries come from conda-forge):
+
+```
+pixi run ncgaze data.nc
+pixi run -e test test                 # test suite
+pixi run -e mcp ncgaze mcp           # the MCP server (adds mcp and matplotlib)
+pixi run -e docs demos                # re-record the GIFs (VHS); demos map to record one tape
+```
+
+Or with pip: `pip install -e '.[zarr,mcp]'`. The extras: `zarr` for Zarr stores, `png` for
+`--png` (matplotlib), and `mcp` for `ncgaze mcp`, which includes matplotlib.
+
+The GIFs come from `docs/tapes/*.tape`, recorded with [VHS](https://github.com/charmbracelet/vhs)
+against a dataset from `docs/demo_data.py`: real land, sea and elevation (the SRTM15+ relief,
+[Tozer et al., 2019](https://doi.org/10.1029/2019EA000658), downloaded once as GMT's 1.4 MB
+`earth_relief_15m` grid) under a synthetic daily temperature and synthetic river gauges.
+
+## License
+
+Apache-2.0; see [LICENSE](LICENSE).

@@ -1,0 +1,151 @@
+"""ncgaze as an MCP server, for Claude Code, Copilot and any other MCP client.
+
+    ncgaze mcp        # speaks MCP over stdio; e.g. `claude mcp add ncgaze -- ncgaze mcp`
+
+The client's model plans and ncgaze computes: the tools are those of `tools.Toolbox`, each with
+a `path` argument added so one server can answer about any file. `plot` returns a PNG the model
+can see. Opened files are kept for reuse and reopened when they change on disk.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import base64
+import os
+import sys
+from collections import OrderedDict
+
+from . import NcGazeError, __version__
+from .tools import TOOLS as BASE_TOOLS
+from .tools import Result, Toolbox
+from .zarrstore import open_dataset
+
+INSTRUCTIONS = """\
+ncgaze reads NetCDF files and local Zarr stores (read-only), computes exact numbers from them
+and draws plots you can look at.
+Call `overview` first to learn a file's dimensions, coordinate ranges and variables. Take every
+number you report from a tool result instead of estimating, and give units. Means are plain
+averages over grid points, not area-weighted. If the file cannot answer a question, say so.
+Selections use coordinate values: sel="lat=40..60, time=2001-01..2001-06" (a single value
+picks the nearest point; names work for labelled dimensions: sel="station=Cedar Creek").
+Use isel for integer indices: isel="time=-1"."""
+
+PATH = {"type": "string",
+        "description": "Path to a NetCDF file or a local Zarr store directory. Relative paths "
+                       "are resolved against the server's working directory."}
+
+TOOLS = [{**t, "input_schema": {**t["input_schema"],
+                                "properties": {"path": PATH, **t["input_schema"]["properties"]},
+                                "required": ["path", *t["input_schema"]["required"]]}}
+         for t in BASE_TOOLS]
+
+
+class Files:
+    """Open datasets by path, keeping the few most recent and reopening any that changed."""
+
+    LIMIT = 4
+
+    def __init__(self):
+        self._open: OrderedDict[str, tuple[float, object, Toolbox]] = OrderedDict()
+
+    def toolbox(self, path: str) -> Toolbox:
+        full = os.path.abspath(os.path.expanduser(str(path)))
+        if not os.path.exists(full):
+            raise NcGazeError(f"no such file or directory: {path} (working directory: {os.getcwd()})")
+        stamp = os.path.getmtime(full)
+        hit = self._open.get(full)
+        if hit and hit[0] == stamp:
+            self._open.move_to_end(full)
+            return hit[2]
+        if hit:
+            self._close(full)
+        try:
+            ds = open_dataset(full)
+        except OSError as e:
+            raise NcGazeError(f"cannot open {path}: {e}") from None
+        box = Toolbox(ds, full)
+        self._open[full] = (stamp, ds, box)
+        while len(self._open) > self.LIMIT:
+            self._close(next(iter(self._open)))
+        return box
+
+    def _close(self, full: str) -> None:
+        _, ds, _ = self._open.pop(full)
+        try:
+            ds.close()
+        except Exception:
+            pass
+
+    def close(self) -> None:
+        for full in list(self._open):
+            self._close(full)
+
+
+def call(files: Files, name: str, arguments: dict | None) -> Result:
+    """Run one tool on the file named by its `path` argument; never raises."""
+    args = dict(arguments or {})
+    path = args.pop("path", None)
+    if not path:
+        return Result("missing required argument 'path'", True)
+    try:
+        box = files.toolbox(path)
+    except NcGazeError as e:
+        return Result(str(e), True)
+    return box.call(name, args)
+
+
+def build_server(files: Files):
+    import mcp.types as types
+    from mcp.server import Server
+
+    readonly = types.ToolAnnotations(read_only_hint=True, destructive_hint=False,
+                                     idempotent_hint=True, open_world_hint=False)
+    writes_png = types.ToolAnnotations(read_only_hint=False, destructive_hint=False,
+                                       idempotent_hint=False, open_world_hint=False)
+    tools = [types.Tool(annotations=writes_png if t["name"] == "plot" else readonly, **t)
+             for t in TOOLS]
+
+    async def on_list_tools(ctx, params):
+        return types.ListToolsResult(tools=tools)
+
+    async def on_call_tool(ctx, params):
+        result = call(files, params.name, params.arguments)
+        content = [types.TextContent(type="text", text=result.text)]
+        if result.image is not None:
+            content.append(types.ImageContent(type="image", mime_type="image/png",
+                                              data=base64.b64encode(result.image).decode()))
+        return types.CallToolResult(content=content, is_error=result.is_error)
+
+    return Server("ncgaze", version=__version__, instructions=INSTRUCTIONS,
+                  description="Inspect NetCDF and Zarr data: structure, exact statistics, plots",
+                  on_list_tools=on_list_tools, on_call_tool=on_call_tool)
+
+
+async def serve() -> None:
+    from mcp.server.stdio import stdio_server
+
+    files = Files()
+    server = build_server(files)
+    try:
+        async with stdio_server() as (read, write):
+            await server.run(read, write, server.create_initialization_options())
+    finally:
+        files.close()
+
+
+def main(argv: list[str]) -> int:
+    argparse.ArgumentParser(
+        prog="ncgaze mcp",
+        description="Serve ncgaze's tools over MCP (stdio) to Claude Code, Copilot and other "
+                    "clients, e.g. `claude mcp add ncgaze -- ncgaze mcp`.").parse_args(argv)
+    try:
+        import mcp  # noqa: F401
+    except ImportError:
+        print("ncgaze mcp needs the MCP SDK: pip install 'ncgaze[mcp]'", file=sys.stderr)
+        return 2
+    try:
+        asyncio.run(serve())
+    except KeyboardInterrupt:
+        pass
+    return 0

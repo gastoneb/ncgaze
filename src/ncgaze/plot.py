@@ -1,0 +1,252 @@
+"""Terminal renderers: colour maps (half-block pixels), braille line plots and histograms.
+
+Each function returns a list of rich Text lines. Rich takes care of downgrading
+true colour to whatever the terminal supports.
+"""
+
+from __future__ import annotations
+
+import numpy as np
+from rich.color import Color
+from rich.style import Style
+from rich.text import Text
+
+from .coords import fmt_num
+
+CMAPS = {
+    "viridis": ["#440154", "#482878", "#3e4989", "#31688e", "#26828e",
+                "#1f9e89", "#35b779", "#6ece58", "#b5de2b", "#fde725"],
+    "rdbu": ["#053061", "#2166ac", "#4393c3", "#92c5de", "#d1e5f0", "#f7f7f7",
+             "#fddbc7", "#f4a582", "#d6604d", "#b2182b", "#67001f"],
+    "blues": ["#f7fbff", "#c6dbef", "#6baed6", "#2171b5", "#08306b"],
+    "gray": ["#000000", "#ffffff"],
+}
+LEVELS = 256
+RAMP = ".:-=+*#%@"           # ASCII shading, low -> high
+EIGHTHS = " ▏▎▍▌▋▊▉█"
+BRAILLE_BITS = ((0x01, 0x02, 0x04, 0x40), (0x08, 0x10, 0x20, 0x80))  # [subcol][subrow]
+AXIS = "dim"
+
+
+def colormap(name: str, n: int = LEVELS) -> np.ndarray:
+    anchors = np.array([[int(h[i:i + 2], 16) for i in (1, 3, 5)] for h in CMAPS[name]], float)
+    pos, x = np.linspace(0, 1, len(anchors)), np.linspace(0, 1, n)
+    return np.stack([np.interp(x, pos, anchors[:, k]) for k in range(3)], 1).round().astype(int)
+
+
+def quantize(a: np.ndarray, vmin: float, vmax: float, levels: int) -> np.ndarray:
+    """Map values to 0..levels-1; missing values become -1."""
+    out = np.full(a.shape, -1, dtype=int)
+    ok = np.isfinite(a)
+    if vmax > vmin:
+        q = np.floor((a[ok] - vmin) / (vmax - vmin) * levels)
+        out[ok] = np.clip(q, 0, levels - 1)
+    else:
+        out[ok] = levels // 2
+    return out
+
+
+def resample(a: np.ndarray, h: int, w: int) -> np.ndarray:
+    """Nearest-neighbour resample of a 2-D array to (h, w)."""
+    ys = np.minimum(((np.arange(h) + 0.5) * a.shape[0] / h).astype(int), a.shape[0] - 1)
+    xs = np.minimum(((np.arange(w) + 0.5) * a.shape[1] / w).astype(int), a.shape[1] - 1)
+    return a[np.ix_(ys, xs)]
+
+
+def fit(ny: int, nx: int, max_w: int, max_h: int, pixel_aspect: float) -> tuple[int, int]:
+    """Largest (w, h) in pixels that fits and keeps grid cells square.
+
+    pixel_aspect is pixel height / pixel width on screen (1 for half-blocks, 2 for characters).
+    """
+    s = min(max_w / nx, max_h * pixel_aspect / ny)
+    w = max(1, min(max_w, round(nx * s)))
+    h = max(1, min(max_h, round(ny * s / pixel_aspect)))
+    return w, h
+
+
+def axis_labels(width: int, left: str, mid: str, right: str) -> str:
+    """Place up to three labels along a line of `width` characters without overlap."""
+    buf = [" "] * width
+
+    def put(s: str, start: int) -> None:
+        start = max(0, min(start, width - len(s)))
+        buf[start:start + len(s)] = list(s[:width])
+
+    put(left, 0)
+    if len(left) + len(right) + 2 <= width:
+        put(right, width - len(right))
+        if mid and len(left) + len(mid) + len(right) + 4 <= width:
+            put(mid, (width - len(mid)) // 2)
+    return "".join(buf).rstrip()
+
+
+def _gutter(labels: dict[int, str], nrows: int, lw: int, ascii: bool) -> list[Text]:
+    tick, bar = ("|", "|") if ascii else ("┤", "│")
+    return [Text(f"{labels.get(r, ''):>{lw}} " + (tick if r in labels else bar), style=AXIS)
+            for r in range(nrows)]
+
+
+def heatmap(data: np.ndarray, *, vmin: float, vmax: float, cmap: str, max_width: int,
+            max_rows: int, ascii: bool = False, ylabels: list[str] | None = None,
+            xlabels: list[str] | None = None, units: str = "") -> list[Text]:
+    """A colour map of a 2-D array (row 0 at the top)."""
+    ny, nx = data.shape
+    ylabels = ylabels or [str(i) for i in range(ny)]
+    xlabels = xlabels or [str(i) for i in range(nx)]
+    ylab = {"top": ylabels[0], "mid": ylabels[ny // 2], "bot": ylabels[-1]}
+    lw = max(len(s) for s in ylab.values())
+    max_w = max(8, max_width - lw - 2)
+
+    if ascii:
+        w, h = fit(ny, nx, max_w, max_rows, 2.0)
+        nrows = h
+    else:
+        w, h = fit(ny, nx, max_w, max_rows * 2, 1.0)
+        h += h % 2
+        nrows = h // 2
+    img = quantize(resample(data, h, w), vmin, vmax, LEVELS)
+
+    lines = _gutter({0: ylab["top"], nrows // 2: ylab["mid"], nrows - 1: ylab["bot"]},
+                    nrows, lw, ascii)
+    if ascii:
+        ramp = np.array(list(RAMP))
+        for r in range(nrows):
+            row = img[r]
+            lines[r].append("".join(" " if q < 0 else ramp[q * len(RAMP) // LEVELS] for q in row))
+    else:
+        lut = colormap(cmap)
+        colors = [Color.from_rgb(*map(int, rgb)) for rgb in lut]
+        cache: dict[tuple[int, int], Style] = {}
+        for r in range(nrows):
+            top, bot = img[2 * r], img[2 * r + 1]
+            line = lines[r]
+            for t, b in zip(top.tolist(), bot.tolist()):
+                if t < 0 and b < 0:
+                    line.append(" ")
+                    continue
+                key = (t, b)
+                style = cache.get(key)
+                if style is None:
+                    if b < 0:
+                        style = Style(color=colors[t])
+                    elif t < 0:
+                        style = Style(color=colors[b])
+                    else:
+                        style = Style(color=colors[t], bgcolor=colors[b])
+                    cache[key] = style
+                line.append("▄" if t < 0 else "▀", style)
+
+    pad = " " * (lw + 1)
+    lines.append(Text(pad + ("+" if ascii else "└") + ("-" if ascii else "─") * w, style=AXIS))
+    lines.append(Text(pad + " " + axis_labels(w, xlabels[0], xlabels[nx // 2], xlabels[-1]),
+                      style=AXIS))
+    lines.append(Text())
+    lines.extend(colorbar(vmin, vmax, cmap, w, lw + 2, ascii, units))
+    return lines
+
+
+def colorbar(vmin: float, vmax: float, cmap: str, width: int, indent: int, ascii: bool,
+             units: str = "") -> list[Text]:
+    bar = Text(" " * indent)
+    if ascii:
+        bar.append("".join(RAMP[min(len(RAMP) - 1, i * len(RAMP) // width)] for i in range(width)))
+    else:
+        lut = colormap(cmap)
+        for i in range(width):
+            r, g, b = lut[min(LEVELS - 1, i * LEVELS // width)]
+            bar.append("█", Style(color=Color.from_rgb(int(r), int(g), int(b))))
+    right = fmt_num(vmax, 4) + (f" {units}" if units else "")
+    labels = axis_labels(width, fmt_num(vmin, 4), fmt_num((vmin + vmax) / 2, 4), right)
+    return [bar, Text(" " * indent + labels, style=AXIS)]
+
+
+def lineplot(y: np.ndarray, *, max_width: int, max_rows: int, ascii: bool = False,
+             xlabels: list[str] | None = None, color: str = "cyan") -> list[Text]:
+    """A line plot of a 1-D series against its index (labelled with xlabels)."""
+    y = np.asarray(y, dtype=float).ravel()
+    n = y.size
+    finite = np.isfinite(y)
+    if not finite.any():
+        return [Text("(all values are missing)", style="yellow")]
+    ymin, ymax = float(y[finite].min()), float(y[finite].max())
+    if ymax == ymin:
+        pad = abs(ymin) * 0.05 or 1.0
+        ymin, ymax = ymin - pad, ymax + pad
+    rows = max(3, max_rows)
+    rows -= 1 - rows % 2  # odd, so the middle label sits exactly on the midpoint
+    ylab = {0: fmt_num(ymax, 5), rows // 2: fmt_num((ymin + ymax) / 2, 5),
+            rows - 1: fmt_num(ymin, 5)}
+    lw = max(len(s) for s in ylab.values())
+    cols = max(10, max_width - lw - 2)
+    cx, cy = (1, 1) if ascii else (2, 4)
+    X, Y = cols * cx, rows * cy
+
+    if n >= X:  # several samples per dot column: draw the min-max envelope
+        edges = (np.arange(X + 1) * n // X)
+        lo, hi = np.full(X, np.nan), np.full(X, np.nan)
+        for x in range(X):
+            seg = y[edges[x]:edges[x + 1]]
+            seg = seg[np.isfinite(seg)]
+            if seg.size:
+                lo[x], hi[x] = seg.min(), seg.max()
+    else:  # fewer samples than columns: interpolate between them
+        vals = np.interp(np.linspace(0, n - 1, X), np.arange(n), y) if n > 1 else np.full(X, y[0])
+        lo = hi = vals
+
+    def to_row(v: float) -> int:
+        return int(round((ymax - v) / (ymax - ymin) * (Y - 1)))
+
+    grid = np.zeros((rows, cols), dtype=int)
+    prev = None
+    for x in range(X):
+        if not np.isfinite(lo[x]):
+            prev = None
+            continue
+        top, bot = to_row(hi[x]), to_row(lo[x])
+        dtop, dbot = top, bot
+        if prev is not None:  # join to the previous column
+            dtop, dbot = min(top, prev[1]), max(bot, prev[0])
+        prev = (top, bot)
+        for r in range(dtop, dbot + 1):
+            grid[r // cy, x // cx] |= 1 if ascii else BRAILLE_BITS[x % cx][r % cy]
+
+    lines = _gutter(ylab, rows, lw, ascii)
+    for r in range(rows):
+        if ascii:
+            body = "".join("*" if g else " " for g in grid[r])
+        else:
+            body = "".join(chr(0x2800 + g) if g else " " for g in grid[r])
+        lines[r].append(body, style=color)
+    xlabels = xlabels or [str(i) for i in range(n)]
+    pad = " " * (lw + 1)
+    lines.append(Text(pad + ("+" if ascii else "└") + ("-" if ascii else "─") * cols, style=AXIS))
+    lines.append(Text(pad + " " + axis_labels(cols, xlabels[0], xlabels[n // 2], xlabels[-1]),
+                      style=AXIS))
+    return lines
+
+
+def histogram(values: np.ndarray, *, bins: int, max_width: int, ascii: bool = False,
+              color: str = "cyan") -> list[Text]:
+    ok = values[np.isfinite(values)]
+    if not ok.size:
+        return [Text("(all values are missing)", style="yellow")]
+    counts, edges = np.histogram(ok, bins=bins)
+    lefts = [fmt_num(e, 4) for e in edges[:-1]]
+    rights = [fmt_num(e, 4) for e in edges[1:]]
+    lw, rw = max(map(len, lefts)), max(map(len, rights))
+    cw = len(str(counts.max()))
+    barw = max(10, max_width - lw - rw - cw - 7)
+    cmax = counts.max() or 1
+    lines = []
+    for left, right, c in zip(lefts, rights, counts):
+        frac = c / cmax * barw
+        if ascii:
+            bar = "#" * int(round(frac))
+        else:
+            full, rem = int(frac), int((frac - int(frac)) * 8)
+            bar = "█" * full + (EIGHTHS[rem] if rem else "")
+        line = Text(f"{left:>{lw}} – {right:<{rw}} ", style=AXIS)
+        line.append(f"{bar:<{barw}}", style=color)
+        line.append(f" {c:>{cw}}")
+        lines.append(line)
+    return lines

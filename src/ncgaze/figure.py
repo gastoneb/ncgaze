@@ -1,0 +1,171 @@
+"""PNG figures with matplotlib (optional: pip install 'ncgaze[png]').
+
+The same selection and choices as the terminal plots (view.prepare): plot type by the number
+of free dimensions, north up, positive=down axes drawn downward, and the same colour scale.
+"""
+
+from __future__ import annotations
+
+import io
+import re
+
+import cftime
+import numpy as np
+
+from . import NcGazeError
+from .coords import as_float, attr, calendar, dim_labels, find_coord, fmt_num, is_numeric, is_time
+from .view import PlotOptions, map_axes, prepare, scale, selection_text
+
+MPL_CMAPS = {"viridis": "viridis", "rdbu": "RdBu_r", "blues": "Blues", "gray": "gray"}
+MISSING = "#d0d0d0"
+
+
+def _matplotlib():
+    try:
+        from matplotlib.figure import Figure
+    except ImportError:
+        raise NcGazeError("PNG plots need matplotlib: pip install 'ncgaze[png]'") from None
+    return Figure
+
+
+def render(group, var, o: PlotOptions) -> tuple[bytes, str]:
+    """Draw the selection as a PNG. Returns (png bytes, one-line caption)."""
+    Figure = _matplotlib()
+    if not is_numeric(var):
+        raise NcGazeError(f"{var.name!r} is not numeric; nothing to plot")
+    plan = prepare(group, var, o)
+    if plan.mode == "value":
+        raise NcGazeError("the selection is a single value; nothing to plot")
+
+    name = str(attr(var, "long_name", "") or var.name)
+    quantity = name + (f" [{plan.units}]" if plan.units else "")
+    sel = selection_text(group, var, plan.used)
+    subtitle = sel.plain.removeprefix("selection").strip() if sel is not None else ""
+    subtitle = re.sub(r" \[[^\]]*\]", "", subtitle)  # index ranges are noise in a figure
+    if plan.stride > 1:
+        subtitle += f"{' · ' if subtitle else ''}every {plan.stride}th point"
+
+    fig = Figure(figsize=(10, 5.2), dpi=100, layout="constrained")
+    ax = fig.subplots()
+    finite = plan.data[np.isfinite(plan.data)]
+    if plan.mode == "hist":
+        ax.hist(finite, bins=o.bins, color="#3e7cb1", edgecolor="white", linewidth=0.5)
+        ax.set_xlabel(quantity)
+        ax.set_ylabel("count")
+    elif plan.mode == "line":
+        _line(ax, group, var, plan, quantity)
+    else:
+        _map(fig, ax, group, var, plan, o, quantity)
+
+    fig.suptitle(f"{var.name}: {name}" if name != var.name else var.name, x=0.01,
+                 ha="left", fontsize=12, fontweight="bold")
+    if subtitle:
+        ax.set_title(subtitle, loc="left", fontsize=9, color="#555555")
+
+    buf = io.BytesIO()
+    fig.savefig(buf, format="png", facecolor="white")
+    lo, hi = (fmt_num(finite.min()), fmt_num(finite.max())) if finite.size else ("–", "–")
+    caption = (f"{plan.mode} of {var.name}" + (f" ({subtitle})" if subtitle else "") +
+               f"; values {lo} to {hi}" + (f" {plan.units}" if plan.units else "") +
+               (f"; {plan.data.size - finite.size:,} missing" if finite.size < plan.data.size else ""))
+    return buf.getvalue(), caption
+
+
+def _ticks(values, labels: list[str], numeric: bool) -> tuple[list[float], list[str]]:
+    """Tick positions (in index units) and labels for an axis drawn by index.
+
+    Numeric, monotonic coordinates get round values (-120, -90, ...) placed by interpolation;
+    dates, names and irregular axes get about six evenly spaced labels.
+    """
+    n = len(labels)
+    v = np.asarray(values, dtype=float) if values is not None else None
+    if numeric and v is not None and n > 1 and np.all(np.isfinite(v)):
+        step = np.diff(v)
+        if np.all(step > 0) or np.all(step < 0):
+            from matplotlib.ticker import MaxNLocator
+            lo, hi = float(v.min()), float(v.max())
+            ticks = [t for t in MaxNLocator(nbins=6, steps=[1, 2, 2.5, 3, 5, 10]).tick_values(lo, hi)
+                     if lo - 1e-9 <= t <= hi + 1e-9]
+            order = np.argsort(v)
+            return ([float(np.interp(t, v[order], np.arange(n)[order])) for t in ticks],
+                    [fmt_num(t) for t in ticks])
+    picks = sorted(set(np.linspace(0, n - 1, min(n, 6)).round().astype(int).tolist()))
+    return [float(i) for i in picks], [labels[i] for i in picks]
+
+
+def _axis_info(group, var, dim_index: int, used):
+    dim = var.dimensions[dim_index]
+    labels, units, numeric = dim_labels(group, dim, np.arange(var.shape[dim_index])[used[dim_index]])
+    coord = find_coord(group, dim)
+    plain_numbers = numeric is not None and not (coord is not None and is_time(coord))
+    return labels, units, numeric, plain_numbers, dim + (f" [{units}]" if units else "")
+
+
+_REAL_CALENDARS = {"standard", "gregorian", "proleptic_gregorian"}
+
+
+def _dates(group, var, dim_index: int, used):
+    """Python datetimes along a CF time axis with a real-world calendar, else None."""
+    coord = find_coord(group, var.dimensions[dim_index])
+    if coord is None or not is_time(coord) or calendar(coord) not in _REAL_CALENDARS:
+        return None
+    values = as_float(coord[:])[np.arange(var.shape[dim_index])[used[dim_index]]]
+    if not np.all(np.isfinite(values)):
+        return None
+    try:
+        return cftime.num2date(values, attr(coord, "units"), calendar=calendar(coord),
+                               only_use_cftime_datetimes=False, only_use_python_datetimes=True)
+    except Exception:
+        return None
+
+
+def _line(ax, group, var, plan, quantity: str) -> None:
+    labels, _, numeric, plain_numbers, title = _axis_info(group, var, plan.kept[0], plan.used)
+    n = len(labels)
+    style = dict(color="#1f6fb2", linewidth=1.3, marker="o" if n <= 40 else None, markersize=4)
+    dates = _dates(group, var, plan.kept[0], plan.used)
+    if dates is not None:
+        from matplotlib.dates import AutoDateLocator, ConciseDateFormatter
+        ax.plot(dates, plan.data, **style)
+        locator = AutoDateLocator()
+        ax.xaxis.set_major_locator(locator)
+        ax.xaxis.set_major_formatter(ConciseDateFormatter(locator))
+    elif plain_numbers:
+        ax.plot(numeric, plan.data, **style)
+    elif numeric is None and n <= 60:  # named categories such as stations: bars
+        ax.bar(np.arange(n), plan.data, color="#3e7cb1")
+        ax.set_xticks(np.arange(n), labels, rotation=0 if max(map(len, labels)) <= 12 else 30,
+                      ha="center" if max(map(len, labels)) <= 12 else "right")
+    else:
+        ax.plot(np.arange(n), plan.data, **style)
+        ax.set_xticks(*_ticks(None, labels, False))
+    ax.set_xlabel(title)
+    ax.set_ylabel(quantity)
+    ax.grid(alpha=0.3)
+    ax.margins(x=0.01)
+
+
+def _map(fig, ax, group, var, plan, o: PlotOptions, quantity: str) -> None:
+    import matplotlib as mpl
+
+    data, (ylab, yunits, ynum), (xlab, xunits, xnum) = map_axes(group, var, plan)
+    vmin, vmax, cmap = scale(data, o)
+    yplain = _axis_info(group, var, plan.kept[0], plan.used)[3]
+    xplain, xtitle = (lambda a: (a[3], a[4]))(_axis_info(group, var, plan.kept[1], plan.used))
+    ytitle = _axis_info(group, var, plan.kept[0], plan.used)[4]
+
+    colours = mpl.colormaps[MPL_CMAPS.get(cmap, cmap)].with_extremes(bad=MISSING)
+    ny, nx = data.shape
+    image = ax.imshow(np.ma.masked_invalid(data), cmap=colours, vmin=vmin, vmax=vmax,
+                      interpolation="nearest", origin="upper", aspect="auto")
+    ax.set_yticks(*_ticks(ynum, ylab, yplain))
+    ax.set_xticks(*_ticks(xnum, xlab, xplain))
+    if ("degree" in yunits.lower() and "degree" in xunits.lower() and ny > 1 and nx > 1):
+        dy = abs(float(ynum[-1] - ynum[0])) / (ny - 1)
+        dx = abs(float(xnum[-1] - xnum[0])) / (nx - 1)
+        if dx > 0 and dy > 0:
+            ax.set_aspect(dy / dx)  # a degree of latitude as tall as a degree of longitude is wide
+    ax.set_xlabel(xtitle)
+    ax.set_ylabel(ytitle)
+    bar = fig.colorbar(image, ax=ax, shrink=0.85, pad=0.02)
+    bar.set_label(quantity)

@@ -1,0 +1,199 @@
+"""Attribute access, CF time decoding, coordinate lookup and number formatting."""
+
+from __future__ import annotations
+
+import re
+
+import cftime
+import numpy as np
+
+from . import NcGazeError
+
+
+def attr(obj, name, default=None):
+    """Return a netCDF attribute, or `default` if it is absent."""
+    if name in obj.ncattrs():
+        return obj.getncattr(name)
+    return default
+
+
+def py(value):
+    """Convert numpy/bytes attribute values to plain Python (for display and JSON)."""
+    if isinstance(value, np.ndarray):
+        return [py(v) for v in value.tolist()] if value.ndim else py(value.item())
+    if isinstance(value, np.generic):
+        return value.item()
+    if isinstance(value, bytes):
+        return value.decode(errors="replace")
+    return value
+
+
+def is_numeric(var) -> bool:
+    dt = var.dtype
+    return isinstance(dt, np.dtype) and dt.kind in "biuf"
+
+
+def as_float(a) -> np.ndarray:
+    """Float64 array with masked/fill values replaced by NaN."""
+    if np.ma.isMaskedArray(a):
+        return np.ma.filled(a.astype(np.float64), np.nan)
+    return np.asarray(a, dtype=np.float64)
+
+
+def fmt_num(x, digits: int = 6) -> str:
+    if x is None:
+        return "–"
+    if isinstance(x, (int, np.integer)):
+        return str(int(x))
+    x = float(x)
+    if not np.isfinite(x):
+        return str(x)
+    if x == int(x) and abs(x) < 1e15:
+        return str(int(x))
+    if 1 <= abs(x) < 1e15:  # keep every integer digit: -1314500.5 not -1.3145e+06
+        digits = max(digits, len(str(int(abs(x)))))
+    return f"{x:.{digits}g}"
+
+
+# --- CF time -----------------------------------------------------------------
+
+def is_time(var) -> bool:
+    units = attr(var, "units")
+    return isinstance(units, str) and " since " in units.lower()
+
+
+def calendar(var) -> str:
+    return str(attr(var, "calendar", "standard")).lower()
+
+
+def _format_dates(dates) -> list[str]:
+    if all(d.hour == 0 and d.minute == 0 and d.second == 0 for d in dates):
+        fmt = "%Y-%m-%d"
+    elif all(d.second == 0 for d in dates):
+        fmt = "%Y-%m-%d %H:%M"
+    else:
+        fmt = "%Y-%m-%d %H:%M:%S"
+    return [d.strftime(fmt) for d in dates]
+
+
+def decode_time(var, values) -> list[str | None]:
+    """Decode raw CF time values to date strings (None where missing)."""
+    vals = as_float(values).ravel()
+    out: list[str | None] = [None] * len(vals)
+    ok = np.isfinite(vals)
+    if not ok.any():
+        return out
+    try:
+        dates = np.atleast_1d(cftime.num2date(vals[ok], attr(var, "units"), calendar=calendar(var)))
+    except Exception:  # undecodable units/calendar: fall back to raw numbers
+        return [fmt_num(v) if np.isfinite(v) else None for v in vals]
+    for i, s in zip(np.flatnonzero(ok), _format_dates(dates)):
+        out[i] = s
+    return out
+
+
+_DATE = re.compile(
+    r"^\s*(\d{1,4})-(\d{1,2})(?:-(\d{1,2}))?"
+    r"(?:[T ](\d{1,2})(?::(\d{1,2})(?::(\d{1,2})(?:\.\d*)?)?)?)?\s*Z?\s*$"
+)
+
+
+def parse_time(text: str, var) -> float:
+    """Convert 'YYYY-MM[-DD[THH[:MM[:SS]]]]' (or a raw number) to the variable's time units."""
+    m = _DATE.match(text)
+    if not m:
+        try:
+            return float(text)
+        except ValueError:
+            raise NcGazeError(
+                f"cannot read {text!r} as a date; use YYYY-MM-DD[THH:MM[:SS]]"
+            ) from None
+    y, mo, d, h, mi, s = m.groups()
+    try:
+        dt = cftime.datetime(int(y), int(mo), int(d or 1), int(h or 0), int(mi or 0),
+                             int(s or 0), calendar=calendar(var))
+        return float(cftime.date2num(dt, attr(var, "units"), calendar=calendar(var)))
+    except ValueError as e:
+        raise NcGazeError(f"invalid date {text!r}: {e}") from None
+
+
+_SECONDS_PER = {
+    "days": 86400, "day": 86400, "d": 86400,
+    "hours": 3600, "hour": 3600, "hrs": 3600, "hr": 3600, "h": 3600,
+    "minutes": 60, "minute": 60, "mins": 60, "min": 60,
+    "seconds": 1, "second": 1, "secs": 1, "sec": 1, "s": 1,
+    "milliseconds": 1e-3, "millisecond": 1e-3, "ms": 1e-3,
+}
+
+
+def _human_duration(seconds: float) -> str:
+    for name, size in (("day", 86400), ("hour", 3600), ("minute", 60), ("second", 1)):
+        n = seconds / size
+        if n >= 1 and abs(n - round(n)) < 1e-6 * max(1.0, n):
+            n = round(n)
+            return f"{n} {name}{'s' if n != 1 else ''}"
+    return f"{seconds:g} seconds"
+
+
+def describe_step(d: np.ndarray, var) -> str:
+    """Describe the spacing of a coordinate given its (finite) differences."""
+    regular = np.allclose(d, d[0], rtol=1e-3, atol=0)
+    if is_time(var):
+        unit = str(attr(var, "units")).lower().split(" since ")[0].strip()
+        scale = _SECONDS_PER.get(unit)
+        if scale is not None:
+            secs = np.abs(d) * scale
+            if regular:
+                return _human_duration(float(secs[0]))
+            days_lo, days_hi = secs.min() / 86400, secs.max() / 86400
+            for name, lo, hi in (("monthly", 28, 31), ("seasonal", 89, 92), ("yearly", 365, 366)):
+                if lo <= days_lo and days_hi <= hi:
+                    return name
+            return f"irregular ({_human_duration(float(secs.min()))} – {_human_duration(float(secs.max()))})"
+    if regular:
+        return f"Δ {fmt_num(d[0])}"
+    lo, hi = sorted((fmt_num(abs(d).min()), fmt_num(abs(d).max())), key=float)
+    return f"irregular, |Δ| {lo}–{hi}"
+
+
+# --- coordinate lookup -------------------------------------------------------
+
+def find_coord(group, dim: str):
+    """The coordinate variable for `dim`, searching this group then its parents."""
+    g = group
+    while g is not None:
+        v = g.variables.get(dim)
+        if v is not None and v.ndim == 1 and v.dimensions[0] == dim:
+            return v
+        g = g.parent
+    return None
+
+
+def label_variable(group, dim: str):
+    """A 1-D string variable along `dim` (e.g. station_name), searching up through parents."""
+    g = group
+    while g is not None:
+        for v in g.variables.values():
+            if v.ndim == 1 and v.dimensions == (dim,) and v.dtype is str:
+                return v
+        g = g.parent
+    return None
+
+
+def dim_labels(group, dim: str, positions) -> tuple[list[str], str, np.ndarray | None]:
+    """Labels, units and numeric values for positions along a dimension.
+
+    Falls back to string labels (e.g. station names), then to the positions themselves.
+    """
+    positions = np.atleast_1d(np.asarray(positions, dtype=int))
+    c = find_coord(group, dim)
+    if c is None or not is_numeric(c):
+        names = label_variable(group, dim)
+        if names is not None:
+            values = names[:]
+            return [str(values[int(p)]) for p in positions], "", None
+        return [str(int(p)) for p in positions], "", None
+    vals = as_float(c[:])[positions]
+    if is_time(c):
+        return [s or "missing" for s in decode_time(c, vals)], "", vals
+    return [fmt_num(v) for v in vals], str(attr(c, "units", "") or ""), vals

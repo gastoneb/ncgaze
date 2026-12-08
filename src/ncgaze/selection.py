@@ -1,0 +1,139 @@
+"""Turn --isel / --sel arguments into netCDF index tuples, and read bounded subsets."""
+
+from __future__ import annotations
+
+import math
+
+import numpy as np
+
+from . import NcGazeError
+from .coords import (as_float, find_coord, fmt_num, is_numeric, is_time, label_variable,
+                     parse_time)
+
+
+def parse_assignments(items: list[str] | None) -> dict[str, str]:
+    """['time=0,lev=2', 'lat=10'] -> {'time': '0', 'lev': '2', 'lat': '10'}"""
+    out: dict[str, str] = {}
+    for item in items or []:
+        for part in item.split(","):
+            if not part.strip():
+                continue
+            if "=" not in part:
+                raise NcGazeError(f"bad selection {part!r}; expected DIM=VALUE")
+            key, _, value = part.partition("=")
+            out[key.strip()] = value.strip()
+    return out
+
+
+def _int(text: str, dim: str) -> int:
+    try:
+        return int(text)
+    except ValueError:
+        raise NcGazeError(f"--isel {dim}: {text!r} is not an integer index "
+                             f"(use --sel for coordinate values)") from None
+
+
+def parse_isel(dim: str, spec: str, size: int) -> int | slice:
+    """Index ('5', '-1') or slice ('10:20', '::4') along a dimension of length `size`."""
+    if ":" in spec:
+        parts = spec.split(":")
+        if len(parts) > 3:
+            raise NcGazeError(f"--isel {dim}={spec}: bad slice")
+        sl = slice(*[_int(p, dim) if p.strip() else None for p in parts])
+        if sl.step is not None and sl.step <= 0:
+            raise NcGazeError(f"--isel {dim}={spec}: step must be positive")
+        start, stop, step = sl.indices(size)
+        if not len(range(start, stop, step)):
+            raise NcGazeError(f"--isel {dim}={spec}: empty selection (length {size})")
+        return slice(start, stop, step)
+    i = _int(spec, dim)
+    if not -size <= i < size:
+        raise NcGazeError(f"--isel {dim}={i}: out of range (length {size})")
+    return i % size
+
+
+def parse_label(dim: str, spec: str, labels_var) -> int:
+    """Pick a position along `dim` by its string label: exact match, else unique substring."""
+    labels = [str(x) for x in labels_var[:]]
+    want = spec.strip().casefold()
+    exact = [i for i, s in enumerate(labels) if s.casefold() == want]
+    hits = exact or [i for i, s in enumerate(labels) if want in s.casefold()]
+    if len(hits) == 1:
+        return hits[0]
+    shown = ", ".join(labels[:10]) + (" …" if len(labels) > 10 else "")
+    problem = "matches several" if hits else "matches none"
+    raise NcGazeError(f"--sel {dim}={spec}: {problem} of the {labels_var.name} labels ({shown})")
+
+
+def parse_sel(dim: str, spec: str, coord, labels=None) -> int | slice:
+    """Nearest coordinate value ('45.5', '2001-03-01'), inclusive range ('40..50'),
+    or, for a dimension labelled by strings, a label ('Cedar Creek')."""
+    if (coord is None or not is_numeric(coord)) and labels is not None:
+        return parse_label(dim, spec, labels)
+    if coord is None or not is_numeric(coord):
+        raise NcGazeError(f"dimension {dim!r} has no numeric coordinate variable; "
+                             f"use --isel {dim}=INDEX")
+    vals = as_float(coord[:])
+    if not np.isfinite(vals).any():
+        raise NcGazeError(f"coordinate {dim!r} has no valid values")
+    time = is_time(coord)
+
+    def conv(text: str) -> float:
+        if time:
+            return parse_time(text, coord)
+        try:
+            return float(text)
+        except ValueError:
+            raise NcGazeError(f"--sel {dim}: {text!r} is not a number") from None
+
+    sep = ".." if ".." in spec else (":" if not time and ":" in spec else None)
+    if sep:
+        a, _, b = spec.partition(sep)
+        lo = conv(a) if a.strip() else -math.inf
+        hi = conv(b) if b.strip() else math.inf
+        lo, hi = min(lo, hi), max(lo, hi)
+        hit = np.flatnonzero((vals >= lo) & (vals <= hi))
+        if not hit.size:
+            raise NcGazeError(
+                f"--sel {dim}={spec}: no values in range "
+                f"(coordinate spans {fmt_num(np.nanmin(vals))} … {fmt_num(np.nanmax(vals))})")
+        return slice(int(hit[0]), int(hit[-1]) + 1, 1)
+    return int(np.nanargmin(np.abs(vals - conv(spec))))
+
+
+def build_index(var, group, isel: dict[str, str], sel: dict[str, str]) -> list:
+    dims = list(var.dimensions)
+    index: list = [slice(0, n, 1) for n in var.shape]
+    for flag, mapping in (("isel", isel), ("sel", sel)):
+        for dim, spec in mapping.items():
+            if dim not in dims:
+                raise NcGazeError(f"--{flag}: {var.name!r} has no dimension {dim!r} "
+                                     f"(its dimensions: {', '.join(dims) or 'none'})")
+            i = dims.index(dim)
+            if flag == "isel":
+                index[i] = parse_isel(dim, spec, var.shape[i])
+            else:
+                index[i] = parse_sel(dim, spec, find_coord(group, dim), label_variable(group, dim))
+    return index
+
+
+def slice_len(ix: slice, size: int) -> int:
+    return len(range(*ix.indices(size)))
+
+
+def read_subset(var, index: list, limit: int) -> tuple[np.ndarray, list, int]:
+    """Read var[index] as floats, striding every kept dimension if it exceeds `limit` elements.
+
+    Returns the data, the index actually used, and the stride applied (1 = full resolution).
+    """
+    index = list(index)
+    kept = [i for i, ix in enumerate(index) if isinstance(ix, slice)]
+    total = math.prod(slice_len(index[i], var.shape[i]) for i in kept)
+    stride = 1
+    if kept and total > limit:
+        stride = math.ceil((total / limit) ** (1 / len(kept)))
+        for i in kept:
+            start, stop, step = index[i].indices(var.shape[i])
+            index[i] = slice(start, stop, step * stride)
+    data = as_float(var[tuple(index)] if index else var[...])
+    return data, index, stride

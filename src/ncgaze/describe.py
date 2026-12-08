@@ -1,0 +1,216 @@
+"""Collect a structured description of a netCDF file (used for both text and JSON output)."""
+
+from __future__ import annotations
+
+import difflib
+import os
+
+import numpy as np
+
+from . import NcGazeError
+from .coords import (as_float, attr, calendar, decode_time, describe_step, find_coord,
+                     is_numeric, is_time, label_variable, py)
+from .stats import compute_stats
+
+
+def walk(group):
+    yield group
+    for sub in group.groups.values():
+        yield from walk(sub)
+
+
+def var_path(var) -> str:
+    gp = var.group().path
+    return f"/{var.name}" if gp == "/" else f"{gp}/{var.name}"
+
+
+def get_group(ds, path: str | None):
+    if not path or path.strip("/") == "":
+        return ds
+    g = ds
+    for part in path.strip("/").split("/"):
+        if part not in g.groups:
+            avail = ", ".join(sub.path for sub in walk(ds) if sub is not ds) or "none"
+            raise NcGazeError(f"no group {path!r} (groups: {avail})")
+        g = g.groups[part]
+    return g
+
+
+def find_variable(ds, group_path: str | None, name: str):
+    """Locate a variable by name or path; search all groups if the name is unambiguous."""
+    stripped = name.strip("/")
+    if "/" in stripped:
+        gpath, _, vname = stripped.rpartition("/")
+        g = get_group(ds, gpath)
+        if vname in g.variables:
+            return g, g.variables[vname]
+    else:
+        vname = stripped
+        g = get_group(ds, group_path)
+        if vname in g.variables:
+            return g, g.variables[vname]
+        matches = [(gg, gg.variables[vname]) for gg in walk(ds) if vname in gg.variables]
+        if len(matches) == 1:
+            return matches[0]
+        if matches:
+            paths = ", ".join(var_path(v) for _, v in matches)
+            raise NcGazeError(f"{name!r} is ambiguous: {paths}")
+    candidates = {p for gg in walk(ds) for v in gg.variables.values()
+                  for p in (v.name, var_path(v))}
+    close = difflib.get_close_matches(vname, candidates, n=3, cutoff=0.5)
+    hint = f"; did you mean {', '.join(close)}?" if close else ""
+    raise NcGazeError(f"no variable {name!r}{hint}")
+
+
+def attributes(obj) -> dict:
+    return {k: py(obj.getncattr(k)) for k in obj.ncattrs()}
+
+
+def _referenced(group) -> set[str]:
+    """Names referenced from CF attributes (coordinates, bounds, grid_mapping, ...)."""
+    names: set[str] = set()
+    for v in group.variables.values():
+        for key in ("coordinates", "bounds", "climatology", "grid_mapping",
+                    "cell_measures", "formula_terms"):
+            value = attr(v, key)
+            if not isinstance(value, str):
+                continue
+            tokens = value.split()
+            if key == "grid_mapping" and ":" in value:  # "crs: lat lon" extended form
+                names.update(t[:-1] for t in tokens if t.endswith(":"))
+            elif key in ("cell_measures", "formula_terms"):  # "area: cell_area"
+                names.update(t for t in tokens if not t.endswith(":"))
+            else:
+                names.update(tokens)
+    return names
+
+
+def classify(group) -> dict[str, str]:
+    """Map variable name -> 'coord' | 'aux' | 'data'."""
+    refs = _referenced(group)
+    kinds = {}
+    for name, v in group.variables.items():
+        if v.ndim == 1 and v.dimensions[0] == name:
+            kinds[name] = "coord"
+        elif name in refs:
+            kinds[name] = "aux"
+        else:
+            kinds[name] = "data"
+    return kinds
+
+
+def dtype_name(var) -> str:
+    dt = var.dtype
+    if dt is str:
+        return "string"
+    name = dt.name if isinstance(dt, np.dtype) else str(dt)
+    if isinstance(dt, np.dtype) and dt.kind == "S" and dt.itemsize == 1:
+        name = "char"
+    if "scale_factor" in var.ncattrs() or "add_offset" in var.ncattrs():
+        name += " (packed)"
+    return name
+
+
+def storage(var) -> dict:
+    out: dict = {}
+    try:
+        ch = var.chunking()
+        out["chunking"] = ch if isinstance(ch, str) else [int(c) for c in ch]
+    except Exception:
+        pass
+    try:
+        filters = var.filters() or {}
+    except Exception:
+        filters = {}
+    active = {k: py(v) for k, v in filters.items() if v}
+    if active:
+        out["filters"] = active
+    return out
+
+
+def coord_summary(var) -> dict:
+    n = int(var.shape[0])
+    out: dict = {"n": n, "units": str(attr(var, "units", "") or "")}
+    if n == 0:
+        return out
+    full = n <= 5_000_000
+    vals = as_float(var[:]) if full else np.concatenate([as_float(var[0:2]), as_float(var[n - 1:n])])
+    if is_time(var):
+        out["first"], out["last"] = decode_time(var, np.array([vals[0], vals[-1]]))
+        out["calendar"] = calendar(var)
+    else:
+        out["first"], out["last"] = py(vals[0]), py(vals[-1])
+    if n > 1:
+        d = np.diff(vals if full else vals[:2])
+        d = d[np.isfinite(d)]
+        if d.size:
+            out["step"] = describe_step(d, var) + ("" if full else " (from first step)")
+            if full:
+                out["order"] = ("ascending" if (d > 0).all() else
+                                "descending" if (d < 0).all() else "unordered")
+    return out
+
+
+def describe_variable(var, kind: str, stats: bool = False) -> dict:
+    shape = [int(s) for s in var.shape]
+    d = {
+        "name": var.name,
+        "path": var_path(var),
+        "kind": kind,
+        "dimensions": list(var.dimensions),
+        "shape": shape,
+        "dtype": dtype_name(var),
+        "attributes": attributes(var),
+        "storage": storage(var),
+    }
+    if isinstance(var.dtype, np.dtype):
+        d["size_bytes"] = int(np.prod(shape, dtype=np.int64)) * var.dtype.itemsize
+    if kind == "coord" and is_numeric(var):
+        d["coordinate"] = coord_summary(var)
+    if stats and is_numeric(var):
+        try:
+            d["stats"] = compute_stats(var)
+        except Exception as e:  # e.g. a compression filter plugin is missing
+            d["stats"] = {"error": str(e)}
+    return d
+
+
+def _dimension(group, name: str, dim) -> dict:
+    out = {"name": name, "size": len(dim), "unlimited": dim.isunlimited()}
+    if find_coord(group, name) is None:
+        labels = label_variable(group, name)
+        if labels is not None:  # e.g. station_name along station
+            out["labels"] = {"variable": labels.name,
+                             "first": [str(v) for v in labels[:min(len(dim), 5)]]}
+    return out
+
+
+def describe_group(group, stats: bool = False) -> dict:
+    kinds = classify(group)
+    return {
+        "path": group.path,
+        "dimensions": [_dimension(group, name, dim) for name, dim in group.dimensions.items()],
+        "attributes": attributes(group),
+        "variables": [describe_variable(v, kinds[name], stats and kinds[name] != "coord")
+                      for name, v in group.variables.items()],
+        "groups": [describe_group(g, stats) for g in group.groups.values()],
+    }
+
+
+def _size(path: str) -> int | None:
+    if os.path.isfile(path):
+        return os.path.getsize(path)
+    if os.path.isdir(path):  # a Zarr store
+        return sum(os.path.getsize(os.path.join(root, f))
+                   for root, _, files in os.walk(path) for f in files)
+    return None
+
+
+def describe_file(path: str, ds, group, stats: bool = False) -> dict:
+    return {
+        "file": path if "://" in path else os.path.abspath(path),
+        "size_bytes": _size(path),
+        "format": getattr(ds, "data_model", None),
+        "disk_format": getattr(ds, "disk_format", None),
+        "root": describe_group(group, stats),
+    }
