@@ -20,9 +20,9 @@ import numpy as np
 from rich.console import Console
 
 from . import NcGazeError
-from .coords import as_float, attr, dim_labels, find_coord, is_numeric, json_safe
+from .coords import attr, dim_labels, find_coord, is_numeric, json_safe
 from .describe import classify, coord_summary, describe_file, describe_variable, find_variable
-from .selection import build_index, parse_assignments, slice_len
+from .selection import build_index, parse_assignments, read, slice_len
 from .view import PlotOptions, show
 
 MAX_READ = 50_000_000  # values a tool may read for one exact computation
@@ -304,7 +304,7 @@ class Toolbox:
                 f"selection has {n:,} values, more than the {MAX_READ:,} a tool "
                 f"may read; narrow it with sel/isel"
             )
-        data = as_float(var[tuple(index)] if index else var[...])
+        data = read(var, index)
         positions = {i: np.arange(var.shape[i])[index[i]] for i in kept}
         return index, kept, data, positions
 

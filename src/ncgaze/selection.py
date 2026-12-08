@@ -153,5 +153,42 @@ def read_subset(var, index: list, limit: int) -> tuple[np.ndarray, list, int]:
         for i in kept:
             start, stop, step = index[i].indices(var.shape[i])
             index[i] = slice(start, stop, step * stride)
-    data = as_float(var[tuple(index)] if index else var[...])
-    return data, index, stride
+    return read(var, index), index, stride
+
+
+SLAB = 1 << 22  # elements read at once when thinning a strided selection
+
+
+def read(var, index: list, slab: int = SLAB) -> np.ndarray:
+    """var[index] as floats (NaN where missing).
+
+    netCDF's own strided reads fetch element by element and can take minutes on a large
+    chunked file. Read unstrided slabs of at most ~`slab` elements instead and thin them
+    in memory, splitting the selection along its outermost strided dimension.
+    """
+    if not index:
+        return as_float(var[...])
+    steps = [ix.step if isinstance(ix, slice) else 1 for ix in index]
+    if all(s in (None, 1) for s in steps):
+        return as_float(var[tuple(index)])
+    whole = [slice(ix.start, ix.stop) if isinstance(ix, slice) else ix for ix in index]
+    sizes = [
+        slice_len(w, n) if isinstance(w, slice) else 1
+        for w, n in zip(whole, var.shape, strict=True)
+    ]
+    if math.prod(sizes) <= slab:
+        thin = tuple(slice(None, None, ix.step) for ix in index if isinstance(ix, slice))
+        return as_float(var[tuple(whole)])[thin].copy()  # copy: don't keep the slab alive
+    k = next(i for i, s in enumerate(steps) if s not in (None, 1))
+    axis = sum(isinstance(ix, slice) for ix in index[:k])  # where dimension k lands
+    start, stop, step = index[k].indices(var.shape[k])
+    rest = math.prod(sizes) // sizes[k]
+    if rest * step <= slab:  # several positions along k fit in one slab
+        run = slab // rest // step * step
+        parts = [
+            read(var, [*index[:k], slice(a, min(a + run, stop), step), *index[k + 1 :]], slab)
+            for a in range(start, stop, run)
+        ]
+        return np.concatenate(parts, axis=axis)
+    parts = [read(var, [*index[:k], p, *index[k + 1 :]], slab) for p in range(start, stop, step)]
+    return np.stack(parts, axis=axis)

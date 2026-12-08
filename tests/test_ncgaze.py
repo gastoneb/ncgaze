@@ -8,7 +8,7 @@ import pytest
 
 from ncgaze import NcGazeError
 from ncgaze.cli import main
-from ncgaze.selection import parse_assignments, parse_isel
+from ncgaze.selection import parse_assignments, parse_isel, read
 from ncgaze.stats import blocks, compute_stats
 
 from sample import make_sample
@@ -223,3 +223,16 @@ def test_date_range_end_covers_the_whole_period(tmp_path, capsys):
     assert code == 0 and "time = 2001-02-16 [13]" in out  # 30 February exists in 360_day
     code, _, err = run(capsys, path, "v", "--sel", "time=1999-01..1999-12")
     assert code == 2 and "spans 2000-01-16 … 2001-12-16" in err
+
+
+@pytest.mark.parametrize("slab", [1, 7, 40, 10_000])
+def test_strided_read_in_slabs(tmp_path, slab):
+    data = np.arange(9 * 10 * 11, dtype="f4").reshape(9, 10, 11)
+    with netCDF4.Dataset(tmp_path / "s.nc", "w") as ds:
+        for name, n in zip("abc", data.shape, strict=True):
+            ds.createDimension(name, n)
+        v = ds.createVariable("v", "f4", ("a", "b", "c"), fill_value=np.float32(-1))
+        v[:] = np.where(data % 13 == 0, -1, data)
+        for index in ([slice(1, 9, 3), 4, slice(0, 11, 2)], [2, slice(0, 10, 4), slice(1, 8, 1)]):
+            want = np.where(data % 13 == 0, np.nan, data)[tuple(index)]
+            np.testing.assert_array_equal(read(v, index, slab), want)
