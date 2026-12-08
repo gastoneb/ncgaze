@@ -4,12 +4,23 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ncgaze"
-version = "0.1.0"
-description = "Summarize and visualize NetCDF files in the terminal"
+dynamic = ["version"]
+description = "See what's inside a NetCDF or Zarr file in seconds, without leaving the terminal"
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 requires-python = ">=3.10"
+keywords = ["netcdf", "zarr", "climate", "terminal", "cli", "mcp", "cf-conventions"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: Science/Research",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Topic :: Scientific/Engineering :: Atmospheric Science",
+    "Topic :: Scientific/Engineering :: Hydrology",
+    "Topic :: Scientific/Engineering :: Visualization",
+]
 dependencies = [
     "netCDF4>=1.6",
     "cftime>=1.6",
@@ -25,6 +36,13 @@ mcp = ["mcp>=2.3", "matplotlib>=3.8"]  # ncgaze mcp: tools for Claude Code, Copi
 
 [project.scripts]
 ncgaze = "ncgaze.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/gastoneb/ncgaze"
+Issues = "https://github.com/gastoneb/ncgaze/issues"
+
+[tool.setuptools.dynamic]
+version = { attr = "ncgaze.__version__" }
 
 [tool.setuptools.packages.find]
 where = ["src"]
