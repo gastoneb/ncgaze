@@ -268,3 +268,14 @@ def test_mesh_and_formula_terms_kinds(tmp_path, capsys):
     }  # fmt: skip
     code, out, _ = run(capsys, path, "depth", "-P", "--ascii")
     assert code == 0 and "along face" in out
+
+
+def test_empty_calendar_attribute_means_standard(tmp_path, capsys):
+    path = tmp_path / "cal.nc"
+    with netCDF4.Dataset(path, "w") as ds:
+        ds.createDimension("time", 2)
+        t = ds.createVariable("time", "f8", ("time",))
+        t.units, t.calendar = "hours since 2018-04-28", ""
+        t[:] = [0, 5]
+    code, out, _ = run(capsys, path)
+    assert code == 0 and "2018-04-28 00:00 → 2018-04-28 05:00" in out

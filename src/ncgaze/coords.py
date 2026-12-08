@@ -76,7 +76,8 @@ def is_time(var) -> bool:
 
 
 def calendar(var) -> str:
-    return str(attr(var, "calendar", "standard")).lower()
+    # An empty calendar attribute (seen in UGRID test files) means the default.
+    return str(attr(var, "calendar", "") or "standard").strip().lower() or "standard"
 
 
 def _format_dates(dates) -> list[str]:
