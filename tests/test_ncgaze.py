@@ -173,3 +173,17 @@ def test_sel_by_station_label_and_plot_only(sample, capsys):
     assert "attributes" not in out  # -P skips the details panel
     code, _, err = run(capsys, sample, "flow", "--sel", "station=Toronto")
     assert code == 2 and "matches none of the station_name labels (Galt, Winnipeg" in err
+
+
+def test_json_is_strict_with_nan_attributes(tmp_path, capsys):
+    path = tmp_path / "nanfill.nc"
+    with netCDF4.Dataset(path, "w") as ds:
+        ds.createDimension("x", 3)
+        v = ds.createVariable("v", "f4", ("x",), fill_value=np.float32(np.nan))
+        v[:] = [1, np.nan, 3]
+    code, out, _ = run(capsys, path, "-s", "--json")
+    assert code == 0
+    info = json.loads(out, parse_constant=lambda c: pytest.fail(f"{c} in JSON"))
+    assert info["root"]["variables"][0]["attributes"]["_FillValue"] is None
+    code, out, _ = run(capsys, path, "v", "--json")
+    assert code == 0 and '"_FillValue": null' in out

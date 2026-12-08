@@ -126,3 +126,12 @@ def test_plot_default_location(box, tmp_path, monkeypatch):
     r = box.call("plot", {"variable": "flow", "isel": "station=0"})
     saved = list((tmp_path / "ncgaze" / "plots").glob("*-flow.png"))
     assert not r.is_error and len(saved) == 1 and saved[0].read_bytes() == r.image
+
+
+def test_results_are_strict_json(tmp_path):
+    path = tmp_path / "nanfill.nc"
+    with netCDF4.Dataset(path, "w") as d:
+        d.createDimension("x", 3)
+        d.createVariable("v", "f4", ("x",), fill_value=np.float32(np.nan))[:] = [1, 2, 3]
+        r = Toolbox(d, str(path)).call("describe_variable", {"variable": "v"})
+    assert '"_FillValue": null' in r.text and "NaN" not in r.text

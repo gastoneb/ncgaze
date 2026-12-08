@@ -13,6 +13,7 @@ from rich.console import Console
 from rich.text import Text
 
 from . import NcGazeError, __version__
+from .coords import json_safe
 from .describe import classify, describe_file, describe_variable, find_variable, get_group
 from .plot import CMAPS
 from .render import overview, variable
@@ -219,7 +220,7 @@ def _dump(obj) -> None:
             return o.tolist()
         return str(o)
 
-    json.dump(obj, sys.stdout, indent=2, default=default)
+    json.dump(json_safe(obj), sys.stdout, indent=2, default=default, allow_nan=False)
     sys.stdout.write("\n")
 
 

@@ -20,7 +20,7 @@ import numpy as np
 from rich.console import Console
 
 from . import NcGazeError
-from .coords import as_float, attr, dim_labels, find_coord, is_numeric
+from .coords import as_float, attr, dim_labels, find_coord, is_numeric, json_safe
 from .describe import classify, coord_summary, describe_file, describe_variable, find_variable
 from .selection import build_index, parse_assignments, slice_len
 from .view import PlotOptions, show
@@ -219,7 +219,7 @@ class Toolbox:
             return Result(f"{type(e).__name__}: {e}", True)
         if isinstance(result, Result):
             return result
-        text = json.dumps(result)
+        text = json.dumps(json_safe(result), allow_nan=False)
         if len(text) > MAX_RESULT_CHARS:
             return Result(
                 f"result too large ({len(text):,} characters); narrow the selection", True

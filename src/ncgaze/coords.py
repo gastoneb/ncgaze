@@ -28,6 +28,17 @@ def py(value):
     return value
 
 
+def json_safe(obj):
+    """Replace NaN and infinities (e.g. a _FillValue of NaN) with None: strict JSON has no NaN."""
+    if isinstance(obj, (float, np.floating)) and not np.isfinite(obj):
+        return None
+    if isinstance(obj, dict):
+        return {k: json_safe(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [json_safe(v) for v in obj]
+    return obj
+
+
 def is_numeric(var) -> bool:
     dt = var.dtype
     return isinstance(dt, np.dtype) and dt.kind in "biuf"
