@@ -33,6 +33,14 @@ test = ["pytest", "xarray"]  # xarray writes the Zarr stores the tests read
 zarr = ["zarr>=2.18"]
 png = ["matplotlib>=3.8"]               # --png and image plots
 mcp = ["mcp>=2.3", "matplotlib>=3.8"]  # ncgaze mcp: tools for Claude Code, Copilot and other MCP clients
+# Zarr stores on s3://, gs:// and https://. zarr-python 3 needs Python 3.11, so on 3.10 this
+# extra installs nothing and ncgaze explains why.
+remote = [
+    "zarr>=3; python_version >= '3.11'",
+    "fsspec>=2023.10; python_version >= '3.11'",
+    "aiohttp; python_version >= '3.11'",  # https:// and gs:// (through Google's HTTPS endpoint)
+    "s3fs; python_version >= '3.11'",
+]
 
 [project.scripts]
 ncgaze = "ncgaze.cli:main"
@@ -63,6 +71,8 @@ known-local-folder = ["sample"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["tests"]
+addopts = ["-m", "not network"]  # CI stays offline; run the real stores with: pytest -m network
+markers = ["network: reads public datasets over the internet"]
 
 [tool.pixi.workspace]
 channels = ["conda-forge"]
@@ -82,8 +92,8 @@ ncgaze = { path = ".", editable = true }
 
 [tool.pixi.environments]
 default = { solve-group = "default" }
-test = { features = ["test", "mcp", "png"], solve-group = "default" }
-mcp = { features = ["mcp", "png"], solve-group = "default" }
+test = { features = ["test", "mcp", "png", "remote"], solve-group = "default" }
+mcp = { features = ["mcp", "png", "remote"], solve-group = "default" }
 docs = { features = ["docs", "mcp", "png", "test"], solve-group = "default" }
 lint = { features = ["lint"], no-default-feature = true }
 
@@ -104,6 +114,11 @@ demos = { cmd = "bash docs/record.sh", depends-on = ["demo-data"], description =
 
 [tool.pixi.feature.mcp.dependencies]
 mcp = ">=2.3,<3"
+
+[tool.pixi.feature.remote.dependencies]
+fsspec = ">=2023.10"
+aiohttp = "*"
+s3fs = "*"
 
 [tool.pixi.feature.png.dependencies]
 matplotlib-base = ">=3.8"

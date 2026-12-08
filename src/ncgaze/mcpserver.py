@@ -4,7 +4,8 @@
 
 The client's model plans and ncgaze computes: the tools are those of `tools.Toolbox`, each with
 a `path` argument added so one server can answer about any file. `plot` returns a PNG the model
-can see. Opened files are kept for reuse and reopened when they change on disk.
+can see. Opened files are kept for reuse and reopened when they change on disk; remote
+datasets are reopened after a few minutes.
 """
 
 from __future__ import annotations
@@ -15,16 +16,17 @@ import base64
 import contextlib
 import os
 import sys
+import time
 from collections import OrderedDict
 
 from . import NcGazeError, __version__
 from .tools import TOOLS as BASE_TOOLS
 from .tools import Result, Toolbox
-from .zarrstore import open_dataset
+from .zarrstore import is_url, open_dataset
 
 INSTRUCTIONS = """\
-ncgaze reads NetCDF files and local Zarr stores (read-only), computes exact numbers from them
-and draws plots you can look at.
+ncgaze reads NetCDF files, Zarr stores (local or s3://, gs://, https://) and OPeNDAP URLs
+(read-only), computes exact numbers from them and draws plots you can look at.
 Call `overview` first to learn a file's dimensions, coordinate ranges and variables. Take every
 number you report from a tool result instead of estimating, and give units. Means are plain
 averages over grid points, not area-weighted. If the file cannot answer a question, say so.
@@ -34,8 +36,9 @@ Use isel for integer indices: isel="time=-1"."""
 
 PATH = {
     "type": "string",
-    "description": "Path to a NetCDF file or a local Zarr store directory. Relative paths "
-    "are resolved against the server's working directory.",
+    "description": "Path to a NetCDF file or a local Zarr store directory, or the URL of a "
+    "remote Zarr store (s3://, gs://, https://) or an OPeNDAP dataset. Relative paths are "
+    "resolved against the server's working directory.",
 }
 
 TOOLS = [
@@ -55,19 +58,24 @@ class Files:
     """Open datasets by path, keeping the few most recent and reopening any that changed."""
 
     LIMIT = 4
+    # A URL has no mtime to compare, and asking the server costs as much as reopening, so a
+    # remote dataset is reused for a few minutes and then reopened: long enough for a
+    # conversation's run of tool calls, short enough to see a store that is appended to.
+    URL_TTL = 300  # seconds
 
     def __init__(self):
         self._open: OrderedDict[str, tuple[float, object, Toolbox]] = OrderedDict()
 
     def toolbox(self, path: str) -> Toolbox:
-        full = os.path.abspath(os.path.expanduser(str(path)))
-        if not os.path.exists(full):
+        url = is_url(path)
+        full = str(path) if url else os.path.abspath(os.path.expanduser(str(path)))
+        if not url and not os.path.exists(full):
             raise NcGazeError(
                 f"no such file or directory: {path} (working directory: {os.getcwd()})"
             )
-        stamp = os.path.getmtime(full)
+        stamp = time.monotonic() if url else os.path.getmtime(full)
         hit = self._open.get(full)
-        if hit and hit[0] == stamp:
+        if hit and (stamp - hit[0] < self.URL_TTL if url else hit[0] == stamp):
             self._open.move_to_end(full)
             return hit[2]
         if hit:
