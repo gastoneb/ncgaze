@@ -78,10 +78,12 @@ def fit(ny: int, nx: int, max_w: int, max_h: int, pixel_aspect: float) -> tuple[
     """Largest (w, h) in pixels that fits and keeps grid cells square.
 
     pixel_aspect is pixel height / pixel width on screen (1 for half-blocks, 2 for characters).
+    Square cells would squash a very elongated array (6 times × 5400 mesh cells) into one
+    line, so neither side gets less than a third of the room, or all its cells if fewer.
     """
     s = min(max_w / nx, max_h * pixel_aspect / ny)
-    w = max(1, min(max_w, round(nx * s)))
-    h = max(1, min(max_h, round(ny * s / pixel_aspect)))
+    w = max(1, min(max_w, round(nx * s)), min(nx, max_w // 3))
+    h = max(1, min(max_h, round(ny * s / pixel_aspect)), min(ny, max_h // 3))
     return w, h
 
 

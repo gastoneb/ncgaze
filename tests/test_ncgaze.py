@@ -236,3 +236,11 @@ def test_strided_read_in_slabs(tmp_path, slab):
         for index in ([slice(1, 9, 3), 4, slice(0, 11, 2)], [2, slice(0, 10, 4), slice(1, 8, 1)]):
             want = np.where(data % 13 == 0, np.nan, data)[tuple(index)]
             np.testing.assert_array_equal(read(v, index, slab), want)
+
+
+def test_elongated_map_keeps_every_row():
+    from ncgaze.plot import heatmap
+
+    data = np.tile(np.arange(5400.0), (6, 1))  # e.g. 6 times × 5400 mesh cells
+    lines = heatmap(data, vmin=0, vmax=5400, cmap="viridis", max_width=80, max_rows=20, ascii=True)
+    assert sum("|" in line.plain for line in lines) == 6
