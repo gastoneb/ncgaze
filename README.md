@@ -214,6 +214,7 @@ libraries from conda-forge:
 pixi run ncgaze data.nc
 pixi run -e test test                 # test suite
 pixi run -e lint lint                 # ruff lint and format check (`format` to fix)
+uvx pre-commit install                # run the same checks before each commit
 pixi run -e mcp ncgaze mcp            # the MCP server (adds mcp and matplotlib)
 pixi run -e docs demos                # re-record the GIFs (VHS); demos map to record one tape
 ```
