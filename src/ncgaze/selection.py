@@ -123,9 +123,16 @@ def build_index(var, group, isel: dict[str, str], sel: dict[str, str]) -> list:
     for flag, mapping in (("isel", isel), ("sel", sel)):
         for dim, spec in mapping.items():
             if dim not in dims:
+                aux = group.variables.get(dim)
+                hint = (  # e.g. --sel lat_rho=29 on a curvilinear grid
+                    f"; {dim} is a coordinate along {', '.join(aux.dimensions)}, "
+                    f"select by index along those"
+                    if aux is not None and aux.ndim and set(aux.dimensions) <= set(dims)
+                    else ""
+                )
                 raise NcGazeError(
                     f"--{flag}: {var.name!r} has no dimension {dim!r} "
-                    f"(its dimensions: {', '.join(dims) or 'none'})"
+                    f"(its dimensions: {', '.join(dims) or 'none'}){hint}"
                 )
             i = dims.index(dim)
             if flag == "isel":

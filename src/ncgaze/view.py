@@ -70,9 +70,16 @@ def prepare(group, var, o: PlotOptions) -> Plan:
     if mode == "map":
         if len(kept) < 2:
             names = ", ".join(dims[i] for i in kept) or "none"
+            mesh = [c.name for c in geo_coords(group) if kept and c.dimensions == (names,)]
+            hint = (
+                f"; {names} has latitude/longitude in {', '.join(mesh)}: it is a mesh or a "
+                f"set of points, which ncgaze does not draw as a map"
+                if mesh
+                else ""
+            )
             raise NcGazeError(
                 f"a map needs two dimensions longer than 1, but the selection "
-                f"leaves {len(kept)} ({names}); try --plot line or --plot hist"
+                f"leaves {len(kept)} ({names}){hint}; try --plot line or --plot hist"
             )
         for i in kept[:-2]:  # fix leading dims (time, level) at their first index
             index[i] = index[i].indices(shape[i])[0]

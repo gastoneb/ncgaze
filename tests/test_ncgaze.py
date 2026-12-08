@@ -297,3 +297,11 @@ def test_narrow_stats_table_keeps_whole_numbers(tmp_path, capsys, monkeypatch):
             ds.createVariable(name, "f8", ("cell",))[:] = [18777275558, 25974247368, 24906292887]
     code, out, _ = run(capsys, path, "-s")
     assert code == 0 and "18777275558   25974247368" in out and "…" not in out
+
+
+def test_hints_for_mesh_maps_and_2d_coordinates(tmp_path, capsys):
+    code, _, err = run(capsys, make_mesh(str(tmp_path / "mesh.nc")), "node_x", "--plot", "map")
+    assert code == 2 and "node has latitude/longitude in node_y, node_x: it is a mesh" in err
+    path = make_curvilinear(str(tmp_path / "curvi.nc"))
+    code, _, err = run(capsys, path, "temp", "--sel", "lat=41")
+    assert code == 2 and "lat is a coordinate along y, x, select by index along those" in err
