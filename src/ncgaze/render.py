@@ -15,7 +15,7 @@ from .coords import fmt_num
 HEADLINE_ATTRS = ("title", "summary", "institution", "source", "Conventions")
 KIND_LABEL = {
     "data": "data variable",
-    "aux": "auxiliary (CF coordinates/bounds/grid mapping)",
+    "aux": "auxiliary (CF coordinates/bounds/grid mapping, UGRID mesh)",
     "coord": "coordinate variable",
 }
 

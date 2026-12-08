@@ -11,7 +11,7 @@ from ncgaze.cli import main
 from ncgaze.selection import parse_assignments, parse_isel, read
 from ncgaze.stats import blocks, compute_stats
 
-from sample import make_curvilinear, make_sample
+from sample import make_curvilinear, make_mesh, make_sample
 
 
 @pytest.fixture(scope="session")
@@ -256,3 +256,15 @@ def test_curvilinear_grid(tmp_path, capsys):
     assert "y: y  x: x  2-D coordinates: lat 40 … 43.4 degree_north, lon -90.3 … -86" in out
     rows = [line.split("|")[0].strip() for line in out.splitlines() if "|" in line]
     assert rows[0] == "3" and rows[-1] == "0"  # latitude grows with y: drawn north up
+
+
+def test_mesh_and_formula_terms_kinds(tmp_path, capsys):
+    path = make_mesh(str(tmp_path / "mesh.nc"))
+    code, out, _ = run(capsys, path, "--json")
+    kinds = {v["name"]: v["kind"] for v in json.loads(out)["root"]["variables"]}
+    assert kinds == {
+        "mesh": "aux", "face_nodes": "aux", "node_x": "aux", "node_y": "aux",
+        "s": "coord", "Cs": "aux", "zeta": "data", "depth": "data",
+    }  # fmt: skip
+    code, out, _ = run(capsys, path, "depth", "-P", "--ascii")
+    assert code == 0 and "along face" in out

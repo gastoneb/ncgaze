@@ -79,24 +79,30 @@ def attributes(obj) -> dict:
 
 
 def _referenced(group) -> set[str]:
-    """Names referenced from CF attributes (coordinates, bounds, grid_mapping, ...)."""
+    """Names referenced from CF attributes (coordinates, bounds, grid_mapping, ...) and UGRID
+    mesh attributes (mesh, node_coordinates, face_node_connectivity, ...)."""
     names: set[str] = set()
     for v in group.variables.values():
-        for key in (
-            "coordinates",
-            "bounds",
-            "climatology",
-            "grid_mapping",
-            "cell_measures",
-            "formula_terms",
-        ):
+        keys = ["coordinates", "bounds", "climatology", "grid_mapping", "cell_measures"]
+        keys += ["formula_terms", "mesh"]
+        if attr(v, "cf_role") == "mesh_topology":
+            names.add(v.name)
+            keys += [k for k in v.ncattrs() if k.endswith(("_coordinates", "_connectivity"))]
+        for key in keys:
             value = attr(v, key)
             if not isinstance(value, str):
                 continue
             tokens = value.split()
             if key == "grid_mapping" and ":" in value:  # "crs: lat lon" extended form
                 names.update(t[:-1] for t in tokens if t.endswith(":"))
-            elif key in ("cell_measures", "formula_terms"):  # "area: cell_area"
+            elif key == "formula_terms":  # "s: s_rho C: Cs_r eta: zeta depth: h"
+                # Coefficients and parameters are auxiliary; fields such as ROMS's free
+                # surface zeta or a hybrid level's surface pressure are data in their own right.
+                for t in tokens:
+                    term = group.variables.get(t)
+                    if not t.endswith(":") and (term is None or term.ndim <= 1):
+                        names.add(t)
+            elif key == "cell_measures":  # "area: cell_area"
                 names.update(t for t in tokens if not t.endswith(":"))
             else:
                 names.update(tokens)

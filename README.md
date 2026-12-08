@@ -85,7 +85,9 @@ ncgaze mcp                          # tools for Claude Code, Copilot, ... (optio
   coordinate variable name the latitude/longitude variables along them, such as the 2-D
   `lat_rho`/`lon_rho` of a curvilinear ocean grid or the cell centres of a mesh.
 - Variables with dimensions, shape, type and units. CF auxiliary variables (bounds,
-  `coordinates`, `grid_mapping`) are tagged `aux`. Nested groups are shown recursively.
+  `coordinates`, `grid_mapping`, `formula_terms` coefficients) and UGRID mesh variables
+  (topology, node coordinates, connectivity) are tagged `aux`. Nested groups are shown
+  recursively.
 - `-s` reads every variable block by block (memory stays bounded) for statistics.
 
 **Variable view** (`ncgaze FILE VAR`; add `-P` to show only the plot)
