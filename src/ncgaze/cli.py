@@ -7,13 +7,14 @@ import contextlib
 import json
 import os
 import sys
+import warnings
 
 import numpy as np
 from rich.console import Console
 from rich.text import Text
 
 from . import NcGazeError, __version__
-from .coords import is_numeric
+from .coords import is_numeric, json_safe
 from .describe import (
     classify,
     describe_file,
@@ -137,6 +138,10 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
+    # netCDF4 warns on every read of an integer variable whose _FillValue or missing_value is
+    # NaN (ERA-Interim files have these). It rightly ignores such values; the warnings are noise.
+    warnings.filterwarnings("ignore", "WARNING: (_FillValue|missing_value) not used", UserWarning)
+    warnings.filterwarnings("ignore", "invalid value encountered in cast", RuntimeWarning)
     if argv and argv[0] == "mcp" and not os.path.exists("mcp"):
         from .mcpserver import main as mcp_main
 
@@ -208,7 +213,7 @@ def run(args: argparse.Namespace, console: Console) -> int:
             want_stats = False
             note = f"skipped: {n:,} values is too many to download from a remote store"
         with _spinner(console, "reading…", not args.json):
-            info = describe_variable(var, kind, stats=want_stats)
+            info = describe_variable(var, kind, stats=want_stats, coords=True)
         if args.json:
             _dump(info)
             return 0
@@ -255,7 +260,7 @@ def _dump(obj) -> None:
             return o.tolist()
         return str(o)
 
-    json.dump(obj, sys.stdout, indent=2, default=default)
+    json.dump(json_safe(obj), sys.stdout, indent=2, default=default, allow_nan=False)
     sys.stdout.write("\n")
 
 

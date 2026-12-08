@@ -1,5 +1,6 @@
 import json
 import math
+import warnings
 
 import netCDF4
 import numpy as np
@@ -7,10 +8,10 @@ import pytest
 
 from ncgaze import NcGazeError
 from ncgaze.cli import main
-from ncgaze.selection import parse_assignments, parse_isel
+from ncgaze.selection import parse_assignments, parse_isel, read
 from ncgaze.stats import blocks, compute_stats
 
-from sample import make_sample
+from sample import make_curvilinear, make_mesh, make_sample
 
 
 @pytest.fixture(scope="session")
@@ -173,3 +174,134 @@ def test_sel_by_station_label_and_plot_only(sample, capsys):
     assert "attributes" not in out  # -P skips the details panel
     code, _, err = run(capsys, sample, "flow", "--sel", "station=Toronto")
     assert code == 2 and "matches none of the station_name labels (Galt, Winnipeg" in err
+
+
+def test_json_is_strict_with_nan_attributes(tmp_path, capsys):
+    path = tmp_path / "nanfill.nc"
+    with netCDF4.Dataset(path, "w") as ds:
+        ds.createDimension("x", 3)
+        v = ds.createVariable("v", "f4", ("x",), fill_value=np.float32(np.nan))
+        v[:] = [1, np.nan, 3]
+    code, out, _ = run(capsys, path, "-s", "--json")
+    assert code == 0
+    info = json.loads(out, parse_constant=lambda c: pytest.fail(f"{c} in JSON"))
+    assert info["root"]["variables"][0]["attributes"]["_FillValue"] is None
+    code, out, _ = run(capsys, path, "v", "--json")
+    assert code == 0 and '"_FillValue": null' in out
+
+
+def test_no_warnings_for_nan_fill_on_packed_integers(tmp_path, capsys):
+    path = tmp_path / "packed.nc"
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        with netCDF4.Dataset(path, "w") as ds:
+            ds.createDimension("x", 3)
+            v = ds.createVariable("u", "i2", ("x",))
+            v.scale_factor, v.add_offset = 0.5, 1.0
+            v.missing_value = np.float64(np.nan)  # as in ERA-Interim (there: _FillValue)
+            v.units = "m s-1"
+            v.set_auto_maskandscale(False)
+            v[:] = [1, 2, 3]
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        code, out, _ = run(capsys, path, "u", "--ascii")
+    assert code == 0 and not caught
+    assert "max 2.5" in out and "m s-1" in out  # unpacked, with units
+
+
+def test_date_range_end_covers_the_whole_period(tmp_path, capsys):
+    path = tmp_path / "cal360.nc"
+    with netCDF4.Dataset(path, "w") as ds:
+        ds.createDimension("time", 24)
+        t = ds.createVariable("time", "f8", ("time",))
+        t.units, t.calendar = "days since 2000-01-01", "360_day"
+        t[:] = np.arange(24) * 30 + 15  # mid-month, 2000-01-16 ... 2001-12-16
+        ds.createVariable("v", "f4", ("time",))[:] = np.arange(24)
+    code, out, _ = run(capsys, path, "v", "--sel", "time=2000-03..2000-12", "-P", "--ascii")
+    assert code == 0 and "2000-03-16 … 2000-12-16 [2:12]" in out
+    code, out, _ = run(capsys, path, "v", "--sel", "time=2001-02-01..2001-02-30", "-P", "--ascii")
+    assert code == 0 and "time = 2001-02-16 [13]" in out  # 30 February exists in 360_day
+    code, _, err = run(capsys, path, "v", "--sel", "time=1999-01..1999-12")
+    assert code == 2 and "spans 2000-01-16 … 2001-12-16" in err
+
+
+@pytest.mark.parametrize("slab", [1, 7, 40, 10_000])
+def test_strided_read_in_slabs(tmp_path, slab):
+    data = np.arange(9 * 10 * 11, dtype="f4").reshape(9, 10, 11)
+    with netCDF4.Dataset(tmp_path / "s.nc", "w") as ds:
+        for name, n in zip("abc", data.shape, strict=True):
+            ds.createDimension(name, n)
+        v = ds.createVariable("v", "f4", ("a", "b", "c"), fill_value=np.float32(-1))
+        v[:] = np.where(data % 13 == 0, -1, data)
+        for index in ([slice(1, 9, 3), 4, slice(0, 11, 2)], [2, slice(0, 10, 4), slice(1, 8, 1)]):
+            want = np.where(data % 13 == 0, np.nan, data)[tuple(index)]
+            np.testing.assert_array_equal(read(v, index, slab), want)
+
+
+def test_elongated_map_keeps_every_row():
+    from ncgaze.plot import heatmap
+
+    data = np.tile(np.arange(5400.0), (6, 1))  # e.g. 6 times × 5400 mesh cells
+    lines = heatmap(data, vmin=0, vmax=5400, cmap="viridis", max_width=80, max_rows=20, ascii=True)
+    assert sum("|" in line.plain for line in lines) == 6
+
+
+def test_curvilinear_grid(tmp_path, capsys):
+    path = make_curvilinear(str(tmp_path / "curvi.nc"))
+    code, out, _ = run(capsys, path)
+    assert code == 0 and "lat/lon in lat, lon (2-D)" in out
+    code, out, _ = run(capsys, path, "temp", "--ascii")
+    assert code == 0
+    assert "2-D coordinate  lat (y, x)  40 → 43.4 degree_north" in out
+    assert "y: y  x: x  2-D coordinates: lat 40 … 43.4 degree_north, lon -90.3 … -86" in out
+    rows = [line.split("|")[0].strip() for line in out.splitlines() if "|" in line]
+    assert rows[0] == "3" and rows[-1] == "0"  # latitude grows with y: drawn north up
+
+
+def test_mesh_and_formula_terms_kinds(tmp_path, capsys):
+    path = make_mesh(str(tmp_path / "mesh.nc"))
+    code, out, _ = run(capsys, path, "--json")
+    kinds = {v["name"]: v["kind"] for v in json.loads(out)["root"]["variables"]}
+    assert kinds == {
+        "mesh": "aux", "face_nodes": "aux", "node_x": "aux", "node_y": "aux",
+        "s": "coord", "Cs": "aux", "zeta": "data", "depth": "data",
+    }  # fmt: skip
+    code, out, _ = run(capsys, path, "depth", "-P", "--ascii")
+    assert code == 0 and "along face" in out
+
+
+def test_empty_calendar_attribute_means_standard(tmp_path, capsys):
+    path = tmp_path / "cal.nc"
+    with netCDF4.Dataset(path, "w") as ds:
+        ds.createDimension("time", 2)
+        t = ds.createVariable("time", "f8", ("time",))
+        t.units, t.calendar = "hours since 2018-04-28", ""
+        t[:] = [0, 5]
+    code, out, _ = run(capsys, path)
+    assert code == 0 and "2018-04-28 00:00 → 2018-04-28 05:00" in out
+
+
+def test_two_point_axis_has_no_middle_label():
+    from ncgaze.plot import lineplot
+
+    lines = lineplot(np.array([1.0, 2.0]), max_width=40, max_rows=3, ascii=True, xlabels=["1", "7"])
+    assert lines[-1].plain.split() == ["1", "7"]  # was "1 7 7": the last label mid-axis
+
+
+def test_narrow_stats_table_keeps_whole_numbers(tmp_path, capsys, monkeypatch):
+    monkeypatch.setenv("COLUMNS", "80")
+    path = tmp_path / "wide.nc"
+    with netCDF4.Dataset(path, "w") as ds:  # as in ICON grid files
+        ds.createDimension("cell", 3)
+        for name in ("cell_area", "meridional_normal_primal_edge"):
+            ds.createVariable(name, "f8", ("cell",))[:] = [18777275558, 25974247368, 24906292887]
+    code, out, _ = run(capsys, path, "-s")
+    assert code == 0 and "18777275558   25974247368" in out and "…" not in out
+
+
+def test_hints_for_mesh_maps_and_2d_coordinates(tmp_path, capsys):
+    code, _, err = run(capsys, make_mesh(str(tmp_path / "mesh.nc")), "node_x", "--plot", "map")
+    assert code == 2 and "node has latitude/longitude in node_y, node_x: it is a mesh" in err
+    path = make_curvilinear(str(tmp_path / "curvi.nc"))
+    code, _, err = run(capsys, path, "temp", "--sel", "lat=41")
+    assert code == 2 and "lat is a coordinate along y, x, select by index along those" in err

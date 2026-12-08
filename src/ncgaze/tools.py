@@ -21,9 +21,18 @@ import numpy as np
 from rich.console import Console
 
 from . import NcGazeError
-from .coords import as_float, attr, dim_labels, find_coord, is_numeric
+from .coords import (
+    as_float,
+    attr,
+    dim_labels,
+    find_coord,
+    fmt_num,
+    geo_coords,
+    is_numeric,
+    json_safe,
+)
 from .describe import classify, coord_summary, describe_file, describe_variable, find_variable
-from .selection import build_index, parse_assignments, slice_len
+from .selection import build_index, parse_assignments, read, slice_len
 from .view import PlotOptions, show
 
 MAX_READ = 50_000_000  # values a tool may read for one exact computation
@@ -34,8 +43,9 @@ MAX_OVERVIEW_CHARS = 8_000
 SEL_HELP = (
     "Select by coordinate value, comma-separated DIM=VALUE pairs. A single value picks "
     "the nearest point ('lat=45.5', 'time=2001-07-01'); 'a..b' picks an inclusive range "
-    "('lat=40..60, time=2001-01-01..2001-06-30'). Dimensions labelled by names "
-    "(e.g. stations) accept a name: 'station=Cedar Creek'. Omit to use the whole variable."
+    "('lat=40..60, time=2001-01..2001-06'; a partial end date covers its whole month or day). "
+    "Dimensions labelled by names (e.g. stations) accept a name: 'station=Cedar Creek'. "
+    "Omit to use the whole variable."
 )
 ISEL_HELP = (
     "Select by integer index, comma-separated DIM=INDEX pairs: 'time=0', 'time=-1' "
@@ -51,6 +61,19 @@ def _num(x):
     if not math.isfinite(x):
         return None
     return float(f"{x:.6g}")
+
+
+def _aux_value(value) -> str:
+    """An auxiliary coordinate value as text: a station name, or a rounded number."""
+    if isinstance(value, bytes):
+        return value.decode(errors="replace")
+    if isinstance(value, np.ndarray) and value.dtype.kind == "S":
+        return b"".join(value.tolist()).decode(errors="replace").strip()
+    if np.ma.is_masked(value):
+        return "missing"
+    if isinstance(value, (float, np.floating, np.ndarray)):
+        return fmt_num(float(value))
+    return str(value)
 
 
 def _tool(name: str, description: str, properties: dict, required: list[str] | None = None) -> dict:
@@ -278,7 +301,7 @@ class Toolbox:
             return Result(f"{type(e).__name__}: {e}", True)
         if isinstance(result, Result):
             return result
-        text = json.dumps(result)
+        text = json.dumps(json_safe(result), allow_nan=False)
         if len(text) > MAX_RESULT_CHARS:
             return Result(
                 f"result too large ({len(text):,} characters); narrow the selection", True
@@ -286,10 +309,18 @@ class Toolbox:
         return Result(text)
 
     def tool_overview(self) -> dict:
-        """Compact description of the whole file; attributes dropped if it gets too long."""
+        """Compact description of the whole file, shortened in steps if it gets too long:
+        without attributes, then with briefer variables, then listing only the first ones."""
         info = describe_file(self.path, self.ds, self.ds, stats=False)
 
-        def group(g: dict, attrs: bool) -> dict:
+        def variable(v: dict, brief: bool) -> dict:
+            keys = ("units", "long_name") if brief else ("units", "long_name", "standard_name")
+            out = {"path": v["path"], "dims": v["dimensions"]}
+            if not brief:
+                out.update(kind=v["kind"], shape=v["shape"], dtype=v["dtype"])
+            return out | {k: v["attributes"][k] for k in keys if k in v["attributes"]}
+
+        def group(g: dict, level: int) -> dict:
             by_name = {v["name"]: v for v in g["variables"]}
             out = {
                 "path": g["path"],
@@ -303,39 +334,34 @@ class Toolbox:
                             if "coordinate" in by_name.get(d["name"], {})
                             else {}
                         ),
+                        **({"lat_lon_variables": d["geo"]["variables"]} if "geo" in d else {}),
                     }
                     for d in g["dimensions"]
                 ],
-                "variables": [
-                    {
-                        "path": v["path"],
-                        "kind": v["kind"],
-                        "dims": v["dimensions"],
-                        "shape": v["shape"],
-                        "dtype": v["dtype"],
-                        **{
-                            k: v["attributes"][k]
-                            for k in ("units", "long_name", "standard_name")
-                            if k in v["attributes"]
-                        },
-                    }
-                    for v in g["variables"]
-                ],
-                "groups": [group(sub, attrs) for sub in g["groups"]],
+                "variables": [variable(v, False) for v in g["variables"]],
+                "groups": [group(sub, level) for sub in g["groups"]],
             }
-            if attrs and g["attributes"]:
+            if level >= 2:  # data variables briefly, the others by name only
+                data = [v for v in g["variables"] if v["kind"] == "data"]
+                out["variables"] = [variable(v, True) for v in data]
+                out["other_variables"] = [v["path"] for v in g["variables"] if v["kind"] != "data"]
+            if level >= 3 and len(out["variables"]) > 30:
+                out["variables_omitted"] = len(out["variables"]) - 30
+                out["variables"] = out["variables"][:30]
+                out["other_variables"] = out["other_variables"][:30]
+            if level == 0 and g["attributes"]:
                 out["attributes"] = {
                     k: str(val)[:200] for k, val in list(g["attributes"].items())[:20]
                 }
             return out
 
-        compact = {
-            "file": info["file"],
-            "format": info["format"],
-            "root": group(info["root"], True),
-        }
-        if len(json.dumps(compact)) > MAX_OVERVIEW_CHARS:
-            compact["root"] = group(info["root"], False)
+        compact = {"file": info["file"], "format": info["format"]}
+        for level in range(4):
+            compact["root"] = group(info["root"], level)
+            if len(json.dumps(compact)) <= MAX_OVERVIEW_CHARS:
+                break
+        if level >= 2:
+            compact["note"] = "shortened; use describe_variable for any variable's details"
         return compact
 
     # --- helpers --------------------------------------------------------------------
@@ -362,22 +388,30 @@ class Toolbox:
                 f"selection has {n:,} values, more than the {MAX_READ:,} a tool "
                 f"may read; narrow it with sel/isel"
             )
-        data = as_float(var[tuple(index)] if index else var[...])
+        data = read(var, index)
         positions = {i: np.arange(var.shape[i])[index[i]] for i in kept}
         return index, kept, data, positions
 
-    def _aux(self, group, var) -> dict[str, list]:
-        """1-D auxiliary coordinates named in the variable's `coordinates` attribute, by dim."""
-        out: dict[str, list] = {}
+    def _aux(self, group, var) -> dict:
+        """Auxiliary coordinates to report with a location: 1-D ones named in the variable's
+        `coordinates` attribute or giving latitude/longitude, keyed by their dimension, and
+        2-D latitude/longitude (curvilinear grids), keyed by their dimensions as a tuple."""
+        out: dict = {}
+        found = []
         for name in str(attr(var, "coordinates", "") or "").split():
             g = group
             while g is not None and name not in g.variables:
                 g = g.parent
-            if g is None:
-                continue
-            aux = g.variables[name]
+            if g is not None:
+                found.append(g.variables[name])
+        for c in geo_coords(group):
+            if all(c is not f for f in found):
+                found.append(c)
+        for aux in found:
             if aux.ndim == 1 and aux.dimensions[0] in var.dimensions:
                 out.setdefault(aux.dimensions[0], []).append(aux)
+            elif aux.ndim > 1 and set(aux.dimensions) <= set(var.dimensions):
+                out.setdefault(tuple(aux.dimensions), []).append(aux)
         return out
 
     def _label(self, group, dim: str, pos: int, aux: dict) -> str:
@@ -388,11 +422,7 @@ class Toolbox:
             text = labels[0] + (f" {units}" if units else "") + f" (index {pos})"
         for a in aux.get(dim, []):
             value = a[pos]
-            if isinstance(value, bytes):
-                value = value.decode(errors="replace")
-            elif isinstance(value, np.ndarray) and value.dtype.kind == "S":
-                value = b"".join(value.tolist()).decode(errors="replace").strip()
-            text += f", {a.name}={value}"
+            text += f", {a.name}={_aux_value(value)}"
         return text
 
     def _describe_selection(self, group, var, index, aux) -> dict:
@@ -413,10 +443,13 @@ class Toolbox:
 
     def _location(self, group, var, kept, positions, data_shape, flat_index, aux) -> dict:
         unravel = np.unravel_index(flat_index, data_shape)
-        return {
-            var.dimensions[i]: self._label(group, var.dimensions[i], int(positions[i][u]), aux)
-            for i, u in zip(kept, unravel, strict=True)
-        }
+        at = {var.dimensions[i]: int(positions[i][u]) for i, u in zip(kept, unravel, strict=True)}
+        out = {dim: self._label(group, dim, pos, aux) for dim, pos in at.items()}
+        for dims, coords in aux.items():  # 2-D coordinates, e.g. lat_rho and lon_rho
+            if isinstance(dims, tuple) and all(d in at for d in dims):
+                for c in coords:
+                    out[c.name] = _aux_value(c[tuple(at[d] for d in dims)])
+        return out
 
     def _weights(self, group, var, index, kept, positions, over, mode):
         """Weights for averaging the selected data over the dimensions `over`, and a label.
@@ -470,7 +503,7 @@ class Toolbox:
 
     def tool_describe_variable(self, variable: str) -> dict:
         group, var = find_variable(self.ds, None, str(variable))
-        info = describe_variable(var, classify(group)[var.name], stats=False)
+        info = describe_variable(var, classify(group)[var.name], stats=False, coords=True)
         info.pop("storage", None)
         coords = {}
         for dim in var.dimensions:
@@ -479,9 +512,9 @@ class Toolbox:
                 coord_summary(c) if c is not None and is_numeric(c) else "no coordinate variable"
             )
         info["coordinates"] = coords
-        aux = self._aux(group, var)
-        if aux:
-            info["auxiliary_coordinates"] = {d: [a.name for a in v] for d, v in aux.items()}
+        aux = {d: [a.name for a in v] for d, v in self._aux(group, var).items() if d in coords}
+        if aux:  # 1-D; 2-D ones are in geo_coordinates, with their ranges
+            info["auxiliary_coordinates"] = aux
         return info
 
     def tool_stats(

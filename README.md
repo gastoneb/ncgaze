@@ -40,7 +40,7 @@ means writing code.
   and other MCP clients open NetCDF and Zarr files, compute exact statistics and look at real
   plots, without writing analysis code. Change a model, rerun it, and have the agent check
   the output, maps included. It works with a local model through Ollama too.
-- **Scriptable.** `--json` prints the overview for pipelines.
+- **Scriptable.** `--json` prints the overview for pipelines (strict JSON: NaN becomes `null`).
 
 ## Install
 
@@ -83,9 +83,13 @@ ncgaze mcp                          # tools for Claude Code, Copilot, ... (optio
 - File format, size, and the headline global attributes.
 - Dimensions, flagging unlimited ones. For each dimension: its coordinate range, decoded
   to dates for CF time axes, and its spacing (`Δ 0.25`, `1 day`, `monthly`, `irregular`).
-  Dimensions labelled by names, such as stations, show the names.
+  Dimensions labelled by names, such as stations, show the names. Dimensions without a
+  coordinate variable name the latitude/longitude variables along them, such as the 2-D
+  `lat_rho`/`lon_rho` of a curvilinear ocean grid or the cell centres of a mesh.
 - Variables with dimensions, shape, type and units. CF auxiliary variables (bounds,
-  `coordinates`, `grid_mapping`) are tagged `aux`. Nested groups are shown recursively.
+  `coordinates`, `grid_mapping`, `formula_terms` coefficients) and UGRID mesh variables
+  (topology, node coordinates, connectivity) are tagged `aux`. Nested groups are shown
+  recursively.
 - `-s` reads every variable block by block (memory stays bounded) for statistics.
 
 **Variable view** (`ncgaze FILE VAR`; add `-P` to show only the plot)
@@ -93,7 +97,14 @@ ncgaze mcp                          # tools for Claude Code, Copilot, ... (optio
 - A plot chosen by how many dimensions are left after selection:
   - 0 → the value
   - 1 → a braille line plot
-  - 2 or more → a colour map, north up, with square grid cells
+  - 2 or more → a colour map, north up, with square grid cells (stretched when the array is
+    very elongated)
+- Curvilinear grids are drawn in index space, not reprojected: the title gives the ranges
+  of the 2-D latitude and longitude over the plotted region, and north is up when the 2-D
+  latitude shows which way that is. The variable details list the 2-D coordinates with
+  their ranges. Unstructured meshes (UGRID, MPAS, ICON) are not drawn as maps: a variable on
+  mesh cells is plotted against the cell index, as a line or histogram (or a map of cells
+  against time or level).
 - `--plot hist` draws a histogram instead.
 
 ![maps](docs/media/map.gif)
@@ -104,7 +115,8 @@ ncgaze mcp                          # tools for Claude Code, Copilot, ... (optio
 --isel time=-1                 by index (negative counts from the end)
 --isel lat=10:20,lon=::2       index slices
 --sel  time=2023-07-15         nearest coordinate value; dates follow the file's calendar
---sel  lat=40..60              inclusive coordinate range (".." works for dates too)
+--sel  lat=40..60              inclusive coordinate range
+--sel  time=2001-01..2001-12   date range; a partial end date covers its whole month, day or hour
 --sel  station="Cedar Creek"   by name, for dimensions labelled by a string variable
 ```
 
@@ -168,9 +180,11 @@ so an assistant you already use can answer questions about your data. The assist
 ncgaze computes every number. No API key needed beyond the assistant's own.
 
 The tools, each taking a `path` so one server works for any file:
-- `overview`: dimensions with decoded coordinate ranges, variables, attributes
+- `overview`: dimensions with decoded coordinate ranges, variables, attributes (shortened
+  for files with many variables)
 - `describe_variable`
-- `stats`: also says where the minimum and maximum occur
+- `stats`: also says where the minimum and maximum occur, with latitude and longitude on
+  curvilinear grids and meshes
 - `reduce`: mean, sum, etc. over chosen dimensions, such as a domain-mean time series
 - `top_values`: the largest or smallest values, with their coordinates
 - `plot`: returns a PNG image the model can look at, saves it to `~/.cache/ncgaze/plots/`

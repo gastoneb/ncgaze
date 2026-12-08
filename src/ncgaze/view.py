@@ -10,9 +10,18 @@ from rich.console import Console
 from rich.text import Text
 
 from . import NcGazeError
-from .coords import attr, dim_labels, find_coord, fmt_num, is_numeric
+from .coords import (
+    attr,
+    dim_labels,
+    find_coord,
+    fmt_num,
+    geo_coords,
+    geo_kind,
+    is_numeric,
+    label_variable,
+)
 from .plot import heatmap, histogram, lineplot
-from .selection import build_index, read_subset, slice_len
+from .selection import build_index, read, read_subset, slice_len
 
 LIMITS = {"map": 4_000_000, "line": 2_000_000, "hist": 10_000_000, "value": 1}
 
@@ -43,6 +52,7 @@ class Plan:
     auto: list[str]  # dimensions fixed automatically
     stride: int  # >1 when the read was thinned to fit the size limit
     units: str
+    geo: list = field(default_factory=list)  # maps: [(2-D lat/lon variable, values as data)]
 
 
 def prepare(group, var, o: PlotOptions) -> Plan:
@@ -60,9 +70,16 @@ def prepare(group, var, o: PlotOptions) -> Plan:
     if mode == "map":
         if len(kept) < 2:
             names = ", ".join(dims[i] for i in kept) or "none"
+            mesh = [c.name for c in geo_coords(group) if kept and c.dimensions == (names,)]
+            hint = (
+                f"; {names} has latitude/longitude in {', '.join(mesh)}: it is a mesh or a "
+                f"set of points, which ncgaze does not draw as a map"
+                if mesh
+                else ""
+            )
             raise NcGazeError(
                 f"a map needs two dimensions longer than 1, but the selection "
-                f"leaves {len(kept)} ({names}); try --plot line or --plot hist"
+                f"leaves {len(kept)} ({names}){hint}; try --plot line or --plot hist"
             )
         for i in kept[:-2]:  # fix leading dims (time, level) at their first index
             index[i] = index[i].indices(shape[i])[0]
@@ -83,7 +100,33 @@ def prepare(group, var, o: PlotOptions) -> Plan:
         data, used, stride = read_subset(var, index, LIMITS[mode])
     except (RuntimeError, OSError, ValueError) as e:
         raise NcGazeError(f"could not read {var.name!r}: {e}") from None
-    return Plan(mode, data, used, kept, auto, stride, str(attr(var, "units", "") or ""))
+    plan = Plan(mode, data, used, kept, auto, stride, str(attr(var, "units", "") or ""))
+    if mode == "map":
+        plan.geo = _map_geo(group, var, plan)
+    return plan
+
+
+def _map_geo(group, var, plan: Plan) -> list:
+    """2-D latitude/longitude (curvilinear grids) over the map's region, laid out as the data."""
+    yi, xi = plan.kept
+    ydim, xdim = var.dimensions[yi], var.dimensions[xi]
+    out = []
+    for c in geo_coords(group):
+        if c.ndim == 2 and set(c.dimensions) == {ydim, xdim}:
+            values = read(c, [plan.used[yi if d == ydim else xi] for d in c.dimensions])
+            out.append((c, values if c.dimensions[0] == ydim else values.T))
+    return out
+
+
+def geo_note(plan: Plan) -> str:
+    """'2-D coordinates: lat_rho 27.45 … 30.86 degree_north, lon_rho …' for a map."""
+    parts = []
+    for c, values in plan.geo:
+        if np.isfinite(values).any():
+            lo, hi = fmt_num(np.nanmin(values), 4), fmt_num(np.nanmax(values), 4)
+            units = str(attr(c, "units", "") or "")
+            parts.append(f"{c.name} {lo} … {hi}" + (f" {units}" if units else ""))
+    return "2-D coordinates: " + ", ".join(parts) if parts else ""
 
 
 def map_axes(group, var, plan: Plan):
@@ -101,8 +144,16 @@ def map_axes(group, var, plan: Plan):
         str(attr(ycoord, "positive", "up")).lower() != "down" if ycoord is not None else True
     )
     data = plan.data
-    if ynum is not None and len(ynum) > 1 and (ynum[-1] > ynum[0]) == top_large:
-        data, ylab, ynum = data[::-1], ylab[::-1], ynum[::-1]
+    if ynum is not None and len(ynum) > 1:
+        flip = (ynum[-1] > ynum[0]) == top_large
+    else:  # a plain index: north up if a 2-D latitude says where north is, else index up
+        lat = next((v for c, v in plan.geo if geo_kind(c) == "lat"), None)
+        flip = ycoord is None and label_variable(group, dims[yi]) is None  # names stay in order
+        if lat is not None and np.isfinite(lat[0]).any() and np.isfinite(lat[-1]).any():
+            flip = np.nanmean(lat[-1]) > np.nanmean(lat[0])
+    if flip:
+        data, ylab = data[::-1], ylab[::-1]
+        ynum = ynum[::-1] if ynum is not None else None
     return data, (ylab, yunits, ynum), xaxis
 
 
@@ -181,6 +232,9 @@ def show(console: Console, group, var, o: PlotOptions) -> None:
         + (f" [{xunits}]" if xunits else ""),
         style="dim",
     )
+    note = geo_note(plan)
+    if note:
+        title.append(f"  {note}", style="dim")
     console.print(title)
     if not np.isfinite(data).any():
         console.print(Text("(all values in this slice are missing)", style="yellow"))

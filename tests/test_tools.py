@@ -8,7 +8,7 @@ import pytest
 
 from ncgaze.tools import NAMES, Toolbox
 
-from sample import make_sample
+from sample import make_curvilinear, make_sample
 
 PNG = b"\x89PNG\r\n\x1a\n"
 
@@ -228,3 +228,42 @@ def test_plot_never_replaces_a_file_unless_asked(box, tmp_path):
     assert out.read_bytes() == b"the user's figure"
     r = box.call("plot", {**args, "overwrite": True})
     assert not r.is_error and out.read_bytes() == r.image
+
+
+def test_results_are_strict_json(tmp_path):
+    path = tmp_path / "nanfill.nc"
+    with netCDF4.Dataset(path, "w") as d:
+        d.createDimension("x", 3)
+        d.createVariable("v", "f4", ("x",), fill_value=np.float32(np.nan))[:] = [1, 2, 3]
+        r = Toolbox(d, str(path)).call("describe_variable", {"variable": "v"})
+    assert '"_FillValue": null' in r.text and "NaN" not in r.text
+
+
+def test_curvilinear_locations_and_plot(tmp_path):
+    path = make_curvilinear(str(tmp_path / "curvi.nc"))
+    with netCDF4.Dataset(path) as d:
+        box = Toolbox(d, path)
+        r = ok(box.call("stats", {"variable": "temp", "isel": "time=1"}))
+        assert r["max_at"] == {"y": "index 3", "x": "index 4", "lat": "43.4", "lon": "-86.3"}
+        info = ok(box.call("describe_variable", {"variable": "temp"}))
+        lat = info["geo_coordinates"][0]
+        assert (lat["name"], lat["dimensions"], lat["min"], lat["max"]) == (
+            "lat",
+            ["y", "x"],
+            40,
+            43.4,
+        )
+        pytest.importorskip("matplotlib")
+        r = box.call("plot", {"variable": "temp", "output": str(tmp_path / "t.png")})
+        assert "2-D coordinates: lat 40 … 43.4 degree_north" in r.text
+
+
+def test_overview_of_a_file_with_many_variables(tmp_path):
+    path = tmp_path / "many.nc"
+    with netCDF4.Dataset(path, "w") as d:  # like an ICON grid file: 69 variables
+        d.createDimension("cell", 3)
+        for i in range(120):
+            v = d.createVariable(f"variable_with_a_long_name_{i}", "f8", ("cell",))
+            v.long_name, v.units = f"a fairly long description of quantity number {i}", "m"
+        r = ok(Toolbox(d, str(path)).call("overview", {}))
+    assert r["root"]["variables_omitted"] == 90 and "describe_variable" in r["note"]
