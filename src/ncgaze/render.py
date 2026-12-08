@@ -201,7 +201,7 @@ def _clean(x, scale: float) -> str:
 
 def _stats_table(variables: list[dict]) -> Table:
     t = Table(
-        title="Statistics",
+        title="Statistics (unweighted)",
         title_justify="left",
         title_style="bold",
         box=box.SIMPLE_HEAD,
@@ -324,6 +324,7 @@ def variable(console: Console, v: dict, note: str | None = None) -> None:
             for key in ("min", "max", "mean", "std"):
                 stats.append(f"{key} ", style="dim")
                 stats.append(f"{_clean(s[key], scale)}   ")
+            stats.append("(unweighted)   ", style="dim")  # unlike the MCP stats tool
         stats.append("missing ", style="dim")
         if s["missing"]:
             stats.append(f"{s['missing']:,} of {s['count']:,} ({_missing(s)})", style="yellow")

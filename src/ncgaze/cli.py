@@ -155,6 +155,12 @@ def main(argv: list[str] | None = None) -> int:
     err = Console(stderr=True, highlight=False)
     try:
         return run(args, console)
+    except BrokenPipeError:
+        # The reader stopped early (`ncgaze f --json | head`): stop quietly, like other tools.
+        # Point stdout at devnull so the final flush at exit doesn't raise again.
+        with contextlib.suppress(OSError):
+            os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        return 0
     except NcGazeError as e:
         err.print(Text("error: ", style="bold red") + Text(str(e)))
         return 2

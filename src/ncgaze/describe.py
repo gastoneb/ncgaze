@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import difflib
+import math
 import os
 
 import numpy as np
@@ -152,12 +153,24 @@ def storage(var) -> dict:
     return out
 
 
+REMOTE_COORD_CHUNKS = 64  # beyond this, a remote coordinate is summarized from its ends
+
+
+def _many_remote_chunks(var) -> bool:
+    """Whether reading a remote Zarr coordinate in full would take many requests (one per
+    chunk): MUR SST's time axis is 6443 values in 1289 chunks."""
+    if getattr(var.group(), "read_limit", None) is None:  # local files and OPeNDAP
+        return False
+    chunks = var.chunking()
+    return chunks != "contiguous" and math.ceil(var.shape[0] / chunks[0]) > REMOTE_COORD_CHUNKS
+
+
 def coord_summary(var) -> dict:
     n = int(var.shape[0])
     out: dict = {"n": n, "units": str(attr(var, "units", "") or "")}
     if n == 0:
         return out
-    full = n <= 5_000_000
+    full = n <= 5_000_000 and not _many_remote_chunks(var)
     vals = (
         as_float(var[:]) if full else np.concatenate([as_float(var[0:2]), as_float(var[n - 1 : n])])
     )

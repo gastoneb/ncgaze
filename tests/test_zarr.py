@@ -13,7 +13,7 @@ import netCDF4
 import numpy as np
 import pytest
 
-from ncgaze import NcGazeError, cli, zarrstore
+from ncgaze import NcGazeError, cli, describe, zarrstore
 from ncgaze.cli import main
 from ncgaze.mcpserver import Files
 from ncgaze.selection import read
@@ -272,3 +272,17 @@ def test_strided_reads_count_against_the_remote_limit(tmp_path):
         z.read_limit = 4000  # bytes; the 20 chunks this touches hold 8000
         with pytest.raises(NcGazeError, match="would fetch 20 chunks"):
             read(z["v"], every_other_step, slab=100)
+
+
+def test_remote_coordinates_in_many_chunks_are_read_at_the_ends(tmp_path):
+    store = str(tmp_path / "steps.zarr")
+    a = zarr.open_group(store, mode="w").full(
+        name="t", shape=(1000,), chunks=(5,), dtype="f8", fill_value=0
+    )
+    a[:] = np.arange(1000.0) * 2
+    with open_dataset(store) as z:
+        assert describe.coord_summary(z["t"])["order"] == "ascending"  # local: read in full
+        z.read_limit = 10**9  # as for a remote store
+        s = describe.coord_summary(z["t"])
+    assert (s["first"], s["last"], s["step"]) == (0, 1998, "Δ 2 (from first step)")
+    assert "order" not in s

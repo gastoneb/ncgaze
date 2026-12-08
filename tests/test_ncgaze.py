@@ -1,5 +1,7 @@
 import json
 import math
+import subprocess
+import sys
 import warnings
 
 import netCDF4
@@ -332,3 +334,20 @@ def test_opendap_requests_are_retried(monkeypatch):
     monkeypatch.setattr(selection, "dap_slab", lambda var: 7)
     monkeypatch.setattr(selection.time, "sleep", lambda s: None)
     assert list(selection.dap_get(Flaky(), slice(None))) == [0, 1, 2] and Flaky.calls == 2
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a closed pipe raises EINVAL on Windows")
+def test_output_piped_into_head_stops_quietly(tmp_path):
+    path = tmp_path / "wide.nc"
+    with netCDF4.Dataset(path, "w") as d:  # enough JSON to overflow a pipe buffer
+        d.createDimension("x", 2)
+        for i in range(2000):
+            d.createVariable(f"v{i}", "f4", ("x",)).long_name = "a long description " * 4
+    proc = subprocess.Popen(
+        [sys.executable, "-m", "ncgaze", str(path), "--json"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    proc.stdout.read(100)
+    proc.stdout.close()
+    assert proc.wait(timeout=60) == 0 and b"error" not in proc.stderr.read()
