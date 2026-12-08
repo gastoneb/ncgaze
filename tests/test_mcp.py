@@ -3,6 +3,7 @@ import base64
 import json
 import os
 import sys
+from pathlib import Path
 
 import netCDF4
 import numpy as np
@@ -12,8 +13,9 @@ from sample import make_sample
 
 pytest.importorskip("mcp")
 
-from ncgaze.mcpserver import TOOLS, Files, call  # noqa: E402
-from ncgaze.tools import TOOLS as BASE_TOOLS, Result  # noqa: E402
+from ncgaze.mcpserver import TOOLS, Files, call
+from ncgaze.tools import TOOLS as BASE_TOOLS
+from ncgaze.tools import Result
 
 PNG = b"\x89PNG\r\n\x1a\n"
 
@@ -33,7 +35,9 @@ def test_every_tool_takes_a_path():
 def test_call_needs_an_existing_path(sample):
     files = Files()
     assert not call(files, "stats", {"path": sample, "variable": "tas"}).is_error
-    assert call(files, "stats", {"variable": "tas"}) == Result("missing required argument 'path'", True)
+    assert call(files, "stats", {"variable": "tas"}) == Result(
+        "missing required argument 'path'", True
+    )
     r = call(files, "overview", {"path": sample + ".missing"})
     assert r.is_error and "no such file" in r.text
     files.close()
@@ -59,11 +63,20 @@ def test_stdio_round_trip(sample):
         async with stdio_client(params) as (read, write), ClientSession(read, write) as s:
             init = await s.initialize()
             tools = await s.list_tools()
-            stats = await s.call_tool("stats", {"path": sample, "variable": "flow",
-                                                "sel": "station=Winnipeg"})
+            stats = await s.call_tool(
+                "stats", {"path": sample, "variable": "flow", "sel": "station=Winnipeg"}
+            )
             bad = await s.call_tool("describe_variable", {"path": sample, "variable": "nope"})
-            picture = await s.call_tool("plot", {"path": sample, "variable": "tas",
-                                                 "isel": "time=0", "output": out, "ascii": False})
+            picture = await s.call_tool(
+                "plot",
+                {
+                    "path": sample,
+                    "variable": "tas",
+                    "isel": "time=0",
+                    "output": out,
+                    "ascii": False,
+                },
+            )
             return init, tools, stats, bad, picture
 
     out = sample.replace(".nc", "-round-trip.png")
@@ -79,4 +92,4 @@ def test_stdio_round_trip(sample):
     assert bad.is_error
     text, image = picture.content
     assert image.mime_type == "image/png" and base64.b64decode(image.data).startswith(PNG)
-    assert out in text.text
+    assert str(Path(out).resolve()) in text.text  # resolved, as Windows short names expand

@@ -14,22 +14,43 @@ from rich.text import Text
 from .coords import fmt_num
 
 CMAPS = {
-    "viridis": ["#440154", "#482878", "#3e4989", "#31688e", "#26828e",
-                "#1f9e89", "#35b779", "#6ece58", "#b5de2b", "#fde725"],
-    "rdbu": ["#053061", "#2166ac", "#4393c3", "#92c5de", "#d1e5f0", "#f7f7f7",
-             "#fddbc7", "#f4a582", "#d6604d", "#b2182b", "#67001f"],
+    "viridis": [
+        "#440154",
+        "#482878",
+        "#3e4989",
+        "#31688e",
+        "#26828e",
+        "#1f9e89",
+        "#35b779",
+        "#6ece58",
+        "#b5de2b",
+        "#fde725",
+    ],
+    "rdbu": [
+        "#053061",
+        "#2166ac",
+        "#4393c3",
+        "#92c5de",
+        "#d1e5f0",
+        "#f7f7f7",
+        "#fddbc7",
+        "#f4a582",
+        "#d6604d",
+        "#b2182b",
+        "#67001f",
+    ],
     "blues": ["#f7fbff", "#c6dbef", "#6baed6", "#2171b5", "#08306b"],
     "gray": ["#000000", "#ffffff"],
 }
 LEVELS = 256
-RAMP = ".:-=+*#%@"           # ASCII shading, low -> high
+RAMP = ".:-=+*#%@"  # ASCII shading, low -> high
 EIGHTHS = " ▏▎▍▌▋▊▉█"
 BRAILLE_BITS = ((0x01, 0x02, 0x04, 0x40), (0x08, 0x10, 0x20, 0x80))  # [subcol][subrow]
 AXIS = "dim"
 
 
 def colormap(name: str, n: int = LEVELS) -> np.ndarray:
-    anchors = np.array([[int(h[i:i + 2], 16) for i in (1, 3, 5)] for h in CMAPS[name]], float)
+    anchors = np.array([[int(h[i : i + 2], 16) for i in (1, 3, 5)] for h in CMAPS[name]], float)
     pos, x = np.linspace(0, 1, len(anchors)), np.linspace(0, 1, n)
     return np.stack([np.interp(x, pos, anchors[:, k]) for k in range(3)], 1).round().astype(int)
 
@@ -70,7 +91,7 @@ def axis_labels(width: int, left: str, mid: str, right: str) -> str:
 
     def put(s: str, start: int) -> None:
         start = max(0, min(start, width - len(s)))
-        buf[start:start + len(s)] = list(s[:width])
+        buf[start : start + len(s)] = list(s[:width])
 
     put(left, 0)
     if len(left) + len(right) + 2 <= width:
@@ -82,13 +103,25 @@ def axis_labels(width: int, left: str, mid: str, right: str) -> str:
 
 def _gutter(labels: dict[int, str], nrows: int, lw: int, ascii: bool) -> list[Text]:
     tick, bar = ("|", "|") if ascii else ("┤", "│")
-    return [Text(f"{labels.get(r, ''):>{lw}} " + (tick if r in labels else bar), style=AXIS)
-            for r in range(nrows)]
+    return [
+        Text(f"{labels.get(r, ''):>{lw}} " + (tick if r in labels else bar), style=AXIS)
+        for r in range(nrows)
+    ]
 
 
-def heatmap(data: np.ndarray, *, vmin: float, vmax: float, cmap: str, max_width: int,
-            max_rows: int, ascii: bool = False, ylabels: list[str] | None = None,
-            xlabels: list[str] | None = None, units: str = "") -> list[Text]:
+def heatmap(
+    data: np.ndarray,
+    *,
+    vmin: float,
+    vmax: float,
+    cmap: str,
+    max_width: int,
+    max_rows: int,
+    ascii: bool = False,
+    ylabels: list[str] | None = None,
+    xlabels: list[str] | None = None,
+    units: str = "",
+) -> list[Text]:
     """A colour map of a 2-D array (row 0 at the top)."""
     ny, nx = data.shape
     ylabels = ylabels or [str(i) for i in range(ny)]
@@ -106,8 +139,9 @@ def heatmap(data: np.ndarray, *, vmin: float, vmax: float, cmap: str, max_width:
         nrows = h // 2
     img = quantize(resample(data, h, w), vmin, vmax, LEVELS)
 
-    lines = _gutter({0: ylab["top"], nrows // 2: ylab["mid"], nrows - 1: ylab["bot"]},
-                    nrows, lw, ascii)
+    lines = _gutter(
+        {0: ylab["top"], nrows // 2: ylab["mid"], nrows - 1: ylab["bot"]}, nrows, lw, ascii
+    )
     if ascii:
         ramp = np.array(list(RAMP))
         for r in range(nrows):
@@ -120,7 +154,7 @@ def heatmap(data: np.ndarray, *, vmin: float, vmax: float, cmap: str, max_width:
         for r in range(nrows):
             top, bot = img[2 * r], img[2 * r + 1]
             line = lines[r]
-            for t, b in zip(top.tolist(), bot.tolist()):
+            for t, b in zip(top.tolist(), bot.tolist(), strict=True):
                 if t < 0 and b < 0:
                     line.append(" ")
                     continue
@@ -138,15 +172,17 @@ def heatmap(data: np.ndarray, *, vmin: float, vmax: float, cmap: str, max_width:
 
     pad = " " * (lw + 1)
     lines.append(Text(pad + ("+" if ascii else "└") + ("-" if ascii else "─") * w, style=AXIS))
-    lines.append(Text(pad + " " + axis_labels(w, xlabels[0], xlabels[nx // 2], xlabels[-1]),
-                      style=AXIS))
+    lines.append(
+        Text(pad + " " + axis_labels(w, xlabels[0], xlabels[nx // 2], xlabels[-1]), style=AXIS)
+    )
     lines.append(Text())
     lines.extend(colorbar(vmin, vmax, cmap, w, lw + 2, ascii, units))
     return lines
 
 
-def colorbar(vmin: float, vmax: float, cmap: str, width: int, indent: int, ascii: bool,
-             units: str = "") -> list[Text]:
+def colorbar(
+    vmin: float, vmax: float, cmap: str, width: int, indent: int, ascii: bool, units: str = ""
+) -> list[Text]:
     bar = Text(" " * indent)
     if ascii:
         bar.append("".join(RAMP[min(len(RAMP) - 1, i * len(RAMP) // width)] for i in range(width)))
@@ -160,8 +196,15 @@ def colorbar(vmin: float, vmax: float, cmap: str, width: int, indent: int, ascii
     return [bar, Text(" " * indent + labels, style=AXIS)]
 
 
-def lineplot(y: np.ndarray, *, max_width: int, max_rows: int, ascii: bool = False,
-             xlabels: list[str] | None = None, color: str = "cyan") -> list[Text]:
+def lineplot(
+    y: np.ndarray,
+    *,
+    max_width: int,
+    max_rows: int,
+    ascii: bool = False,
+    xlabels: list[str] | None = None,
+    color: str = "cyan",
+) -> list[Text]:
     """A line plot of a 1-D series against its index (labelled with xlabels)."""
     y = np.asarray(y, dtype=float).ravel()
     n = y.size
@@ -174,18 +217,21 @@ def lineplot(y: np.ndarray, *, max_width: int, max_rows: int, ascii: bool = Fals
         ymin, ymax = ymin - pad, ymax + pad
     rows = max(3, max_rows)
     rows -= 1 - rows % 2  # odd, so the middle label sits exactly on the midpoint
-    ylab = {0: fmt_num(ymax, 5), rows // 2: fmt_num((ymin + ymax) / 2, 5),
-            rows - 1: fmt_num(ymin, 5)}
+    ylab = {
+        0: fmt_num(ymax, 5),
+        rows // 2: fmt_num((ymin + ymax) / 2, 5),
+        rows - 1: fmt_num(ymin, 5),
+    }
     lw = max(len(s) for s in ylab.values())
     cols = max(10, max_width - lw - 2)
     cx, cy = (1, 1) if ascii else (2, 4)
     X, Y = cols * cx, rows * cy
 
     if n >= X:  # several samples per dot column: draw the min-max envelope
-        edges = (np.arange(X + 1) * n // X)
+        edges = np.arange(X + 1) * n // X
         lo, hi = np.full(X, np.nan), np.full(X, np.nan)
         for x in range(X):
-            seg = y[edges[x]:edges[x + 1]]
+            seg = y[edges[x] : edges[x + 1]]
             seg = seg[np.isfinite(seg)]
             if seg.size:
                 lo[x], hi[x] = seg.min(), seg.max()
@@ -194,7 +240,7 @@ def lineplot(y: np.ndarray, *, max_width: int, max_rows: int, ascii: bool = Fals
         lo = hi = vals
 
     def to_row(v: float) -> int:
-        return int(round((ymax - v) / (ymax - ymin) * (Y - 1)))
+        return round((ymax - v) / (ymax - ymin) * (Y - 1))
 
     grid = np.zeros((rows, cols), dtype=int)
     prev = None
@@ -220,13 +266,15 @@ def lineplot(y: np.ndarray, *, max_width: int, max_rows: int, ascii: bool = Fals
     xlabels = xlabels or [str(i) for i in range(n)]
     pad = " " * (lw + 1)
     lines.append(Text(pad + ("+" if ascii else "└") + ("-" if ascii else "─") * cols, style=AXIS))
-    lines.append(Text(pad + " " + axis_labels(cols, xlabels[0], xlabels[n // 2], xlabels[-1]),
-                      style=AXIS))
+    lines.append(
+        Text(pad + " " + axis_labels(cols, xlabels[0], xlabels[n // 2], xlabels[-1]), style=AXIS)
+    )
     return lines
 
 
-def histogram(values: np.ndarray, *, bins: int, max_width: int, ascii: bool = False,
-              color: str = "cyan") -> list[Text]:
+def histogram(
+    values: np.ndarray, *, bins: int, max_width: int, ascii: bool = False, color: str = "cyan"
+) -> list[Text]:
     ok = values[np.isfinite(values)]
     if not ok.size:
         return [Text("(all values are missing)", style="yellow")]
@@ -238,10 +286,10 @@ def histogram(values: np.ndarray, *, bins: int, max_width: int, ascii: bool = Fa
     barw = max(10, max_width - lw - rw - cw - 7)
     cmax = counts.max() or 1
     lines = []
-    for left, right, c in zip(lefts, rights, counts):
+    for left, right, c in zip(lefts, rights, counts, strict=True):
         frac = c / cmax * barw
         if ascii:
-            bar = "#" * int(round(frac))
+            bar = "#" * round(frac)
         else:
             full, rem = int(frac), int((frac - int(frac)) * 8)
             bar = "█" * full + (EIGHTHS[rem] if rem else "")

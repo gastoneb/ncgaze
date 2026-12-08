@@ -57,6 +57,7 @@ def fmt_num(x, digits: int = 6) -> str:
 
 # --- CF time -----------------------------------------------------------------
 
+
 def is_time(var) -> bool:
     units = attr(var, "units")
     return isinstance(units, str) and " since " in units.lower()
@@ -87,7 +88,7 @@ def decode_time(var, values) -> list[str | None]:
         dates = np.atleast_1d(cftime.num2date(vals[ok], attr(var, "units"), calendar=calendar(var)))
     except Exception:  # undecodable units/calendar: fall back to raw numbers
         return [fmt_num(v) if np.isfinite(v) else None for v in vals]
-    for i, s in zip(np.flatnonzero(ok), _format_dates(dates)):
+    for i, s in zip(np.flatnonzero(ok), _format_dates(dates), strict=True):
         out[i] = s
     return out
 
@@ -110,19 +111,41 @@ def parse_time(text: str, var) -> float:
             ) from None
     y, mo, d, h, mi, s = m.groups()
     try:
-        dt = cftime.datetime(int(y), int(mo), int(d or 1), int(h or 0), int(mi or 0),
-                             int(s or 0), calendar=calendar(var))
+        dt = cftime.datetime(
+            int(y),
+            int(mo),
+            int(d or 1),
+            int(h or 0),
+            int(mi or 0),
+            int(s or 0),
+            calendar=calendar(var),
+        )
         return float(cftime.date2num(dt, attr(var, "units"), calendar=calendar(var)))
     except ValueError as e:
         raise NcGazeError(f"invalid date {text!r}: {e}") from None
 
 
 _SECONDS_PER = {
-    "days": 86400, "day": 86400, "d": 86400,
-    "hours": 3600, "hour": 3600, "hrs": 3600, "hr": 3600, "h": 3600,
-    "minutes": 60, "minute": 60, "mins": 60, "min": 60,
-    "seconds": 1, "second": 1, "secs": 1, "sec": 1, "s": 1,
-    "milliseconds": 1e-3, "millisecond": 1e-3, "ms": 1e-3,
+    "days": 86400,
+    "day": 86400,
+    "d": 86400,
+    "hours": 3600,
+    "hour": 3600,
+    "hrs": 3600,
+    "hr": 3600,
+    "h": 3600,
+    "minutes": 60,
+    "minute": 60,
+    "mins": 60,
+    "min": 60,
+    "seconds": 1,
+    "second": 1,
+    "secs": 1,
+    "sec": 1,
+    "s": 1,
+    "milliseconds": 1e-3,
+    "millisecond": 1e-3,
+    "ms": 1e-3,
 }
 
 
@@ -149,7 +172,11 @@ def describe_step(d: np.ndarray, var) -> str:
             for name, lo, hi in (("monthly", 28, 31), ("seasonal", 89, 92), ("yearly", 365, 366)):
                 if lo <= days_lo and days_hi <= hi:
                     return name
-            return f"irregular ({_human_duration(float(secs.min()))} – {_human_duration(float(secs.max()))})"
+            shortest, longest = (
+                _human_duration(float(secs.min())),
+                _human_duration(float(secs.max())),
+            )
+            return f"irregular ({shortest} – {longest})"
     if regular:
         return f"Δ {fmt_num(d[0])}"
     lo, hi = sorted((fmt_num(abs(d).min()), fmt_num(abs(d).max())), key=float)
@@ -157,6 +184,7 @@ def describe_step(d: np.ndarray, var) -> str:
 
 
 # --- coordinate lookup -------------------------------------------------------
+
 
 def find_coord(group, dim: str):
     """The coordinate variable for `dim`, searching this group then its parents."""

@@ -12,8 +12,10 @@ def make_sample(path: str) -> str:
         ds.title = "ncgaze sample dataset"
         ds.institution = "Nowhere Lab"
         ds.Conventions = "CF-1.8"
-        ds.history = ("2026-01-01 created by make_sample\n"
-                      "2026-01-02 [processed] with a very long history line " + "x" * 200)
+        ds.history = (
+            "2026-01-01 created by make_sample\n"
+            "2026-01-02 [processed] with a very long history line " + "x" * 200
+        )
 
         ds.createDimension("time", None)
         ds.createDimension("lev", 3)
@@ -47,8 +49,9 @@ def make_sample(path: str) -> str:
         crs.grid_mapping_name = "latitude_longitude"
 
         la, lo = np.meshgrid(np.deg2rad(lat[:]), np.deg2rad(lon[:]), indexing="ij")
-        tas = ds.createVariable("tas", "f4", ("time", "lat", "lon"), zlib=True,
-                                complevel=4, fill_value=np.float32(1e20))
+        tas = ds.createVariable(
+            "tas", "f4", ("time", "lat", "lon"), zlib=True, complevel=4, fill_value=np.float32(1e20)
+        )
         tas.long_name = "Near-surface air temperature"
         tas.standard_name = "air_temperature"
         tas.units = "K"
@@ -58,7 +61,9 @@ def make_sample(path: str) -> str:
         masked.mask[:, 10:14, 20:30] = True  # a hole of missing data
         tas[:] = masked
 
-        ua = ds.createVariable("ua", "i2", ("time", "lev", "lat", "lon"), fill_value=np.int16(-32767))
+        ua = ds.createVariable(
+            "ua", "i2", ("time", "lev", "lat", "lon"), fill_value=np.int16(-32767)
+        )
         ua.long_name = "Eastward wind"
         ua.units = "m s-1"
         ua.scale_factor = np.float32(0.01)

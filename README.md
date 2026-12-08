@@ -1,5 +1,7 @@
 # ncgaze
 
+[![CI](https://github.com/gastoneb/ncgaze/actions/workflows/ci.yml/badge.svg)](https://github.com/gastoneb/ncgaze/actions/workflows/ci.yml)
+
 **See what's inside a NetCDF or Zarr file in seconds, without leaving the terminal.**
 
 The usual tools each cover part of a first look. ncgaze puts it all in one command that
@@ -181,12 +183,16 @@ With [pixi](https://pixi.sh) (the native NetCDF/HDF5 libraries come from conda-f
 ```
 pixi run ncgaze data.nc
 pixi run -e test test                 # test suite
-pixi run -e mcp ncgaze mcp           # the MCP server (adds mcp and matplotlib)
+pixi run -e lint lint                 # ruff lint and format check (`format` to fix)
+pixi run -e mcp ncgaze mcp            # the MCP server (adds mcp and matplotlib)
 pixi run -e docs demos                # re-record the GIFs (VHS); demos map to record one tape
 ```
 
 Or with pip: `pip install -e '.[zarr,mcp]'`. The extras: `zarr` for Zarr stores, `png` for
-`--png` (matplotlib), and `mcp` for `ncgaze mcp`, which includes matplotlib.
+`--png` (matplotlib), `mcp` for `ncgaze mcp`, which includes matplotlib, and `test`.
+
+CI runs the lint, the pixi environment, and a plain pip install at Python 3.10 and 3.14, on
+Linux, macOS and Windows.
 
 The GIFs come from `docs/tapes/*.tape`, recorded with [VHS](https://github.com/charmbracelet/vhs)
 against a dataset from `docs/demo_data.py`: real land, sea and elevation (the SRTM15+ relief,

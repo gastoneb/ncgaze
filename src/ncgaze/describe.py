@@ -8,8 +8,18 @@ import os
 import numpy as np
 
 from . import NcGazeError
-from .coords import (as_float, attr, calendar, decode_time, describe_step, find_coord,
-                     is_numeric, is_time, label_variable, py)
+from .coords import (
+    as_float,
+    attr,
+    calendar,
+    decode_time,
+    describe_step,
+    find_coord,
+    is_numeric,
+    is_time,
+    label_variable,
+    py,
+)
 from .stats import compute_stats
 
 
@@ -55,8 +65,9 @@ def find_variable(ds, group_path: str | None, name: str):
         if matches:
             paths = ", ".join(var_path(v) for _, v in matches)
             raise NcGazeError(f"{name!r} is ambiguous: {paths}")
-    candidates = {p for gg in walk(ds) for v in gg.variables.values()
-                  for p in (v.name, var_path(v))}
+    candidates = {
+        p for gg in walk(ds) for v in gg.variables.values() for p in (v.name, var_path(v))
+    }
     close = difflib.get_close_matches(vname, candidates, n=3, cutoff=0.5)
     hint = f"; did you mean {', '.join(close)}?" if close else ""
     raise NcGazeError(f"no variable {name!r}{hint}")
@@ -70,8 +81,14 @@ def _referenced(group) -> set[str]:
     """Names referenced from CF attributes (coordinates, bounds, grid_mapping, ...)."""
     names: set[str] = set()
     for v in group.variables.values():
-        for key in ("coordinates", "bounds", "climatology", "grid_mapping",
-                    "cell_measures", "formula_terms"):
+        for key in (
+            "coordinates",
+            "bounds",
+            "climatology",
+            "grid_mapping",
+            "cell_measures",
+            "formula_terms",
+        ):
             value = attr(v, key)
             if not isinstance(value, str):
                 continue
@@ -134,7 +151,9 @@ def coord_summary(var) -> dict:
     if n == 0:
         return out
     full = n <= 5_000_000
-    vals = as_float(var[:]) if full else np.concatenate([as_float(var[0:2]), as_float(var[n - 1:n])])
+    vals = (
+        as_float(var[:]) if full else np.concatenate([as_float(var[0:2]), as_float(var[n - 1 : n])])
+    )
     if is_time(var):
         out["first"], out["last"] = decode_time(var, np.array([vals[0], vals[-1]]))
         out["calendar"] = calendar(var)
@@ -146,8 +165,9 @@ def coord_summary(var) -> dict:
         if d.size:
             out["step"] = describe_step(d, var) + ("" if full else " (from first step)")
             if full:
-                out["order"] = ("ascending" if (d > 0).all() else
-                                "descending" if (d < 0).all() else "unordered")
+                out["order"] = (
+                    "ascending" if (d > 0).all() else "descending" if (d < 0).all() else "unordered"
+                )
     return out
 
 
@@ -180,8 +200,10 @@ def _dimension(group, name: str, dim) -> dict:
     if find_coord(group, name) is None:
         labels = label_variable(group, name)
         if labels is not None:  # e.g. station_name along station
-            out["labels"] = {"variable": labels.name,
-                             "first": [str(v) for v in labels[:min(len(dim), 5)]]}
+            out["labels"] = {
+                "variable": labels.name,
+                "first": [str(v) for v in labels[: min(len(dim), 5)]],
+            }
     return out
 
 
@@ -191,8 +213,10 @@ def describe_group(group, stats: bool = False) -> dict:
         "path": group.path,
         "dimensions": [_dimension(group, name, dim) for name, dim in group.dimensions.items()],
         "attributes": attributes(group),
-        "variables": [describe_variable(v, kinds[name], stats and kinds[name] != "coord")
-                      for name, v in group.variables.items()],
+        "variables": [
+            describe_variable(v, kinds[name], stats and kinds[name] != "coord")
+            for name, v in group.variables.items()
+        ],
         "groups": [describe_group(g, stats) for g in group.groups.values()],
     }
 
@@ -201,8 +225,11 @@ def _size(path: str) -> int | None:
     if os.path.isfile(path):
         return os.path.getsize(path)
     if os.path.isdir(path):  # a Zarr store
-        return sum(os.path.getsize(os.path.join(root, f))
-                   for root, _, files in os.walk(path) for f in files)
+        return sum(
+            os.path.getsize(os.path.join(root, f))
+            for root, _, files in os.walk(path)
+            for f in files
+        )
     return None
 
 

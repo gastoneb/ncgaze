@@ -12,6 +12,7 @@ _FillValue, missing_value and valid_* are masked, then scale_factor/add_offset a
 from __future__ import annotations
 
 import base64
+import contextlib
 import math
 import os
 
@@ -20,27 +21,34 @@ import numpy as np
 from . import NcGazeError
 
 ZARR_MARKERS = (".zgroup", ".zarray", ".zmetadata", "zarr.json")
-INTERNAL_ATTRS = {"_ARRAY_DIMENSIONS", "_FillValue", "_NCZARR_ATTR", "_nczarr_array",
-                  "_nczarr_group", "_nczarr_superblock"}
+INTERNAL_ATTRS = {
+    "_ARRAY_DIMENSIONS",
+    "_FillValue",
+    "_NCZARR_ATTR",
+    "_nczarr_array",
+    "_nczarr_group",
+    "_nczarr_superblock",
+}
 
 
 def is_zarr(path: str) -> bool:
-    p = path.rstrip("/")
+    p = path.rstrip("/" + os.sep)
     if p.endswith(".zarr"):
         return True
     return os.path.isdir(p) and any(os.path.exists(os.path.join(p, m)) for m in ZARR_MARKERS)
 
 
-def open_zarr(path: str) -> "ZarrDataset":
+def open_zarr(path: str) -> ZarrDataset:
     try:
         import zarr
     except ImportError:
-        raise NcGazeError("reading Zarr stores needs the zarr package: "
-                             "pip install 'ncgaze[zarr]'") from None
-    if not os.path.exists(path.rstrip("/")):
+        raise NcGazeError(
+            "reading Zarr stores needs the zarr package: pip install 'ncgaze[zarr]'"
+        ) from None
+    if not os.path.exists(path.rstrip("/" + os.sep)):
         raise FileNotFoundError(2, "No such file or directory", path)
     try:
-        node = zarr.open(path.rstrip("/"), mode="r")
+        node = zarr.open(path.rstrip("/" + os.sep), mode="r")
     except Exception as e:
         raise NcGazeError(f"cannot open Zarr store {path}: {e}") from None
     return ZarrDataset(path, node)
@@ -62,7 +70,7 @@ def _zarr_format(node) -> int:
 
 
 class ZarrGroup:
-    def __init__(self, node, name: str, parent: "ZarrGroup | None", path: str):
+    def __init__(self, node, name: str, parent: ZarrGroup | None, path: str):
         self._node, self.name, self.parent, self.path = node, name, parent, path
         self.variables: dict[str, ZarrVariable] = {}
         self.dimensions: dict[str, ZarrDimension] = {}
@@ -75,14 +83,15 @@ class ZarrGroup:
             child = f"/{group_name}" if path == "/" else f"{path}/{group_name}"
             self.groups[group_name] = ZarrGroup(sub, group_name, self, child)
 
-    def _add(self, var: "ZarrVariable") -> None:
+    def _add(self, var: ZarrVariable) -> None:
         self.variables[var.name] = var
-        for dim, size in zip(var.dimensions, var.shape):
+        for dim, size in zip(var.dimensions, var.shape, strict=True):
             if dim not in self.dimensions and self._inherited(dim) is None:
                 self.dimensions[dim] = ZarrDimension(dim, int(size))
         # Coordinate variables first, in the order their dimensions appear.
-        self.dimensions = dict(sorted(self.dimensions.items(),
-                                      key=lambda kv: kv[0] not in self.variables))
+        self.dimensions = dict(
+            sorted(self.dimensions.items(), key=lambda kv: kv[0] not in self.variables)
+        )
 
     def _inherited(self, dim: str):
         g = self.parent
@@ -98,20 +107,26 @@ class ZarrGroup:
     def getncattr(self, name: str):
         return self._attrs[name]
 
-    def __getitem__(self, name: str) -> "ZarrVariable":
+    def __getitem__(self, name: str) -> ZarrVariable:
         return self.variables[name]
 
 
 class ZarrDataset(ZarrGroup):
     def __init__(self, source: str, node):
         import zarr
+
         self.data_model = f"ZARR v{_zarr_format(node)}"
         self.disk_format = "ZARR"
         if isinstance(node, zarr.Array):  # a store holding a single array
             self._node, self.name, self.parent, self.path = node, "/", None, "/"
             self.variables, self.dimensions, self.groups, self._attrs = {}, {}, {}, {}
-            self._add(ZarrVariable(node, os.path.basename(source.rstrip("/")).removesuffix(".zarr")
-                                   or "data", self))
+            self._add(
+                ZarrVariable(
+                    node,
+                    os.path.basename(source.rstrip("/" + os.sep)).removesuffix(".zarr") or "data",
+                    self,
+                )
+            )
         else:
             super().__init__(node, "/", None, "/")
 
@@ -140,8 +155,9 @@ class ZarrVariable:
     def __init__(self, array, name: str, group: ZarrGroup):
         self._array, self.name, self._group = array, name, group
         attrs = dict(array.attrs)
-        dims = attrs.get("_ARRAY_DIMENSIONS") or getattr(getattr(array, "metadata", None),
-                                                         "dimension_names", None)
+        dims = attrs.get("_ARRAY_DIMENSIONS") or getattr(
+            getattr(array, "metadata", None), "dimension_names", None
+        )
         xarray_style = dims is not None
         dims = list(dims or [None] * array.ndim)
         self.dimensions = tuple(d if d else f"{name}_dim_{i}" for i, d in enumerate(dims))
@@ -190,8 +206,11 @@ class ZarrVariable:
             codecs.extend(value if isinstance(value, (list, tuple)) else [value])
         names = {}
         for c in codecs:
-            name = (getattr(c, "codec_name", None) or getattr(c, "codec_id", None)
-                    or type(c).__name__.lower().removesuffix("codec"))
+            name = (
+                getattr(c, "codec_name", None)
+                or getattr(c, "codec_id", None)
+                or type(c).__name__.lower().removesuffix("codec")
+            )
             names[str(name).split(".")[-1]] = True
         return names
 
@@ -222,10 +241,8 @@ def mask_and_scale(raw: np.ndarray, attrs: dict, fill) -> np.ma.MaskedArray:
                 if raw.dtype.kind == "f":
                     mask |= np.isnan(raw)
                 continue
-            try:
+            with contextlib.suppress(OverflowError, ValueError, TypeError):
                 mask |= raw == np.asarray(value).astype(raw.dtype)
-            except (OverflowError, ValueError, TypeError):
-                pass
         vrange = attrs.get("valid_range")
         vmin = vrange[0] if vrange is not None and len(vrange) == 2 else attrs.get("valid_min")
         vmax = vrange[1] if vrange is not None and len(vrange) == 2 else attrs.get("valid_max")
@@ -245,4 +262,5 @@ def open_dataset(path: str):
     if is_zarr(path):
         return open_zarr(path)
     import netCDF4
+
     return netCDF4.Dataset(path, "r")

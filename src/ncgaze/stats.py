@@ -33,7 +33,7 @@ def blocks(shape, limit: int = BLOCK):
     step = max(1, limit // inner)
     for outer in itertools.product(*(range(n) for n in shape[:split])):
         for start in range(0, shape[split], step):
-            yield outer + (slice(start, start + step),) + rest
+            yield (*outer, slice(start, start + step), *rest)
 
 
 def compute_stats(var, limit: int = BLOCK) -> dict | None:
@@ -59,7 +59,21 @@ def compute_stats(var, limit: int = BLOCK) -> dict | None:
         n = tot
         vmin, vmax = min(vmin, float(ok.min())), max(vmax, float(ok.max()))
     if not n:
-        return {"count": total, "valid": 0, "missing": missing,
-                "min": None, "max": None, "mean": None, "std": None}
-    return {"count": total, "valid": n, "missing": missing, "min": vmin, "max": vmax,
-            "mean": mean, "std": math.sqrt(m2 / n)}
+        return {
+            "count": total,
+            "valid": 0,
+            "missing": missing,
+            "min": None,
+            "max": None,
+            "mean": None,
+            "std": None,
+        }
+    return {
+        "count": total,
+        "valid": n,
+        "missing": missing,
+        "min": vmin,
+        "max": vmax,
+        "mean": mean,
+        "std": math.sqrt(m2 / n),
+    }
