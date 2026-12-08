@@ -7,7 +7,17 @@ import math
 import numpy as np
 
 from . import NcGazeError
-from .coords import as_float, find_coord, fmt_num, is_numeric, is_time, label_variable, parse_time
+from .coords import (
+    as_float,
+    decode_time,
+    find_coord,
+    fmt_num,
+    is_date,
+    is_numeric,
+    is_time,
+    label_variable,
+    parse_time,
+)
 
 
 def parse_assignments(items: list[str] | None) -> dict[str, str]:
@@ -79,9 +89,9 @@ def parse_sel(dim: str, spec: str, coord, labels=None) -> int | slice:
         raise NcGazeError(f"coordinate {dim!r} has no valid values")
     time = is_time(coord)
 
-    def conv(text: str) -> float:
+    def conv(text: str, end: bool = False) -> float:
         if time:
-            return parse_time(text, coord)
+            return parse_time(text, coord, end)
         try:
             return float(text)
         except ValueError:
@@ -91,13 +101,17 @@ def parse_sel(dim: str, spec: str, coord, labels=None) -> int | slice:
     if sep:
         a, _, b = spec.partition(sep)
         lo = conv(a) if a.strip() else -math.inf
-        hi = conv(b) if b.strip() else math.inf
-        lo, hi = min(lo, hi), max(lo, hi)
-        hit = np.flatnonzero((vals >= lo) & (vals <= hi))
+        hi = conv(b, end=True) if b.strip() else math.inf
+        if time and is_date(b):  # a date ending a range covers its whole period (see parse_time)
+            hit = np.flatnonzero((vals >= lo) & (vals < hi))
+        else:
+            lo, hi = min(lo, hi), max(lo, hi)
+            hit = np.flatnonzero((vals >= lo) & (vals <= hi))
         if not hit.size:
+            ends = np.array([np.nanmin(vals), np.nanmax(vals)])
+            first, last = decode_time(coord, ends) if time else [fmt_num(v) for v in ends]
             raise NcGazeError(
-                f"--sel {dim}={spec}: no values in range "
-                f"(coordinate spans {fmt_num(np.nanmin(vals))} … {fmt_num(np.nanmax(vals))})"
+                f"--sel {dim}={spec}: no values in range (coordinate spans {first} … {last})"
             )
         return slice(int(hit[0]), int(hit[-1]) + 1, 1)
     return int(np.nanargmin(np.abs(vals - conv(spec))))

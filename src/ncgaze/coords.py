@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from datetime import timedelta
 
 import cftime
 import numpy as np
@@ -110,8 +111,13 @@ _DATE = re.compile(
 )
 
 
-def parse_time(text: str, var) -> float:
-    """Convert 'YYYY-MM[-DD[THH[:MM[:SS]]]]' (or a raw number) to the variable's time units."""
+def parse_time(text: str, var, end: bool = False) -> float:
+    """Convert 'YYYY-MM[-DD[THH[:MM[:SS]]]]' (or a raw number) to the variable's time units.
+
+    With end=True a date names the whole period it spells out, and the start of the next
+    period is returned: the end of a range '2001-01..2001-12' is 2002-01-01 (exclusive), so
+    mid-month or 6-hourly steps in December are included. Raw numbers are returned as is.
+    """
     m = _DATE.match(text)
     if not m:
         try:
@@ -120,20 +126,22 @@ def parse_time(text: str, var) -> float:
             raise NcGazeError(
                 f"cannot read {text!r} as a date; use YYYY-MM-DD[THH:MM[:SS]]"
             ) from None
-    y, mo, d, h, mi, s = m.groups()
+    given = [int(g) for g in m.groups() if g is not None]
+    y, mo, d, h, mi, s = given + [1, 0, 0, 0][len(given) - 2 :]
     try:
-        dt = cftime.datetime(
-            int(y),
-            int(mo),
-            int(d or 1),
-            int(h or 0),
-            int(mi or 0),
-            int(s or 0),
-            calendar=calendar(var),
-        )
+        dt = cftime.datetime(y, mo, d, h, mi, s, calendar=calendar(var))
+        if end and len(given) == 2:
+            dt = cftime.datetime(y + mo // 12, mo % 12 + 1, 1, calendar=calendar(var))
+        elif end:
+            unit = ("days", "hours", "minutes", "seconds")[len(given) - 3]
+            dt += timedelta(**{unit: 1})
         return float(cftime.date2num(dt, attr(var, "units"), calendar=calendar(var)))
     except ValueError as e:
         raise NcGazeError(f"invalid date {text!r}: {e}") from None
+
+
+def is_date(text: str) -> bool:
+    return _DATE.match(text) is not None
 
 
 _SECONDS_PER = {

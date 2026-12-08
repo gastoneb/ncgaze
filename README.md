@@ -102,7 +102,8 @@ ncgaze mcp                          # tools for Claude Code, Copilot, ... (optio
 --isel time=-1                 by index (negative counts from the end)
 --isel lat=10:20,lon=::2       index slices
 --sel  time=2023-07-15         nearest coordinate value; dates follow the file's calendar
---sel  lat=40..60              inclusive coordinate range (".." works for dates too)
+--sel  lat=40..60              inclusive coordinate range
+--sel  time=2001-01..2001-12   date range; a partial end date covers its whole month, day or hour
 --sel  station="Cedar Creek"   by name, for dimensions labelled by a string variable
 ```
 

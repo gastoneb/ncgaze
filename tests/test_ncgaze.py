@@ -207,3 +207,19 @@ def test_no_warnings_for_nan_fill_on_packed_integers(tmp_path, capsys):
         code, out, _ = run(capsys, path, "u", "--ascii")
     assert code == 0 and not caught
     assert "max 2.5" in out and "m s-1" in out  # unpacked, with units
+
+
+def test_date_range_end_covers_the_whole_period(tmp_path, capsys):
+    path = tmp_path / "cal360.nc"
+    with netCDF4.Dataset(path, "w") as ds:
+        ds.createDimension("time", 24)
+        t = ds.createVariable("time", "f8", ("time",))
+        t.units, t.calendar = "days since 2000-01-01", "360_day"
+        t[:] = np.arange(24) * 30 + 15  # mid-month, 2000-01-16 ... 2001-12-16
+        ds.createVariable("v", "f4", ("time",))[:] = np.arange(24)
+    code, out, _ = run(capsys, path, "v", "--sel", "time=2000-03..2000-12", "-P", "--ascii")
+    assert code == 0 and "2000-03-16 … 2000-12-16 [2:12]" in out
+    code, out, _ = run(capsys, path, "v", "--sel", "time=2001-02-01..2001-02-30", "-P", "--ascii")
+    assert code == 0 and "time = 2001-02-16 [13]" in out  # 30 February exists in 360_day
+    code, _, err = run(capsys, path, "v", "--sel", "time=1999-01..1999-12")
+    assert code == 2 and "spans 2000-01-16 … 2001-12-16" in err
