@@ -40,7 +40,7 @@ means writing code.
   and other MCP clients open NetCDF and Zarr files, compute exact statistics and look at real
   plots, without writing analysis code. Change a model, rerun it, and have the agent check
   the output, maps included. It works with a local model through Ollama too.
-- **Scriptable.** `--json` prints the overview for pipelines.
+- **Scriptable.** `--json` prints the overview for pipelines (strict JSON: NaN becomes `null`).
 
 ## Install
 
@@ -149,9 +149,11 @@ so an assistant you already use can answer questions about your data. The assist
 ncgaze computes every number. No API key needed beyond the assistant's own.
 
 The tools, each taking a `path` so one server works for any file:
-- `overview`: dimensions with decoded coordinate ranges, variables, attributes
+- `overview`: dimensions with decoded coordinate ranges, variables, attributes (shortened
+  for files with many variables)
 - `describe_variable`
-- `stats`: also says where the minimum and maximum occur
+- `stats`: also says where the minimum and maximum occur, with latitude and longitude on
+  curvilinear grids and meshes
 - `reduce`: mean, sum, etc. over chosen dimensions, such as a domain-mean time series
 - `top_values`: the largest or smallest values, with their coordinates
 - `plot`: returns a PNG image the model can look at, saves it to `~/.cache/ncgaze/plots/`
