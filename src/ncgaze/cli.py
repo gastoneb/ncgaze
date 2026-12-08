@@ -7,6 +7,7 @@ import contextlib
 import json
 import os
 import sys
+import warnings
 
 import numpy as np
 from rich.console import Console
@@ -120,6 +121,10 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
+    # netCDF4 warns on every read of an integer variable whose _FillValue or missing_value is
+    # NaN (ERA-Interim files have these). It rightly ignores such values; the warnings are noise.
+    warnings.filterwarnings("ignore", "WARNING: (_FillValue|missing_value) not used", UserWarning)
+    warnings.filterwarnings("ignore", "invalid value encountered in cast", RuntimeWarning)
     if argv and argv[0] == "mcp" and not os.path.exists("mcp"):
         from .mcpserver import main as mcp_main
 

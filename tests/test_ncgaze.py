@@ -1,5 +1,6 @@
 import json
 import math
+import warnings
 
 import netCDF4
 import numpy as np
@@ -187,3 +188,22 @@ def test_json_is_strict_with_nan_attributes(tmp_path, capsys):
     assert info["root"]["variables"][0]["attributes"]["_FillValue"] is None
     code, out, _ = run(capsys, path, "v", "--json")
     assert code == 0 and '"_FillValue": null' in out
+
+
+def test_no_warnings_for_nan_fill_on_packed_integers(tmp_path, capsys):
+    path = tmp_path / "packed.nc"
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        with netCDF4.Dataset(path, "w") as ds:
+            ds.createDimension("x", 3)
+            v = ds.createVariable("u", "i2", ("x",))
+            v.scale_factor, v.add_offset = 0.5, 1.0
+            v.missing_value = np.float64(np.nan)  # as in ERA-Interim (there: _FillValue)
+            v.units = "m s-1"
+            v.set_auto_maskandscale(False)
+            v[:] = [1, 2, 3]
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        code, out, _ = run(capsys, path, "u", "--ascii")
+    assert code == 0 and not caught
+    assert "max 2.5" in out and "m s-1" in out  # unpacked, with units
