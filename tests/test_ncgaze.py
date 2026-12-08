@@ -6,7 +6,7 @@ import netCDF4
 import numpy as np
 import pytest
 
-from ncgaze import NcGazeError
+from ncgaze import NcGazeError, selection, stats
 from ncgaze.cli import main
 from ncgaze.selection import parse_assignments, parse_isel, read
 from ncgaze.stats import blocks, compute_stats
@@ -305,3 +305,30 @@ def test_hints_for_mesh_maps_and_2d_coordinates(tmp_path, capsys):
     path = make_curvilinear(str(tmp_path / "curvi.nc"))
     code, _, err = run(capsys, path, "temp", "--sel", "lat=41")
     assert code == 2 and "lat is a coordinate along y, x, select by index along those" in err
+
+
+@pytest.mark.parametrize("index", [np.s_[:, :, :], np.s_[1:5, ::3, 2:40], np.s_[2, :, ::5]])
+def test_opendap_reads_are_split_without_changing_values(sample, monkeypatch, index):
+    # OPeNDAP servers can truncate big responses silently, so reads go in small requests.
+    monkeypatch.setattr(selection, "dap_slab", lambda var: 7)
+    with netCDF4.Dataset(sample) as ds:
+        full = list(index)
+        expect = np.ma.filled(ds["tas"][index].astype(float), np.nan)
+        assert np.array_equal(selection.read(ds["tas"], full), expect, equal_nan=True)
+        monkeypatch.setattr(stats, "dap_slab", lambda var: 7)
+        assert compute_stats(ds["tas"]) == compute_stats(ds["tas"], limit=10**9)
+
+
+def test_opendap_requests_are_retried(monkeypatch):
+    class Flaky:  # a server that refuses the first request
+        calls = 0
+
+        def __getitem__(self, key):
+            Flaky.calls += 1
+            if Flaky.calls == 1:
+                raise RuntimeError("NetCDF: Access failure")
+            return np.arange(3.0)
+
+    monkeypatch.setattr(selection, "dap_slab", lambda var: 7)
+    monkeypatch.setattr(selection.time, "sleep", lambda s: None)
+    assert list(selection.dap_get(Flaky(), slice(None))) == [0, 1, 2] and Flaky.calls == 2

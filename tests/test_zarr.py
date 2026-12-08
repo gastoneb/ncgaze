@@ -13,9 +13,10 @@ import netCDF4
 import numpy as np
 import pytest
 
-from ncgaze import cli, zarrstore
+from ncgaze import NcGazeError, cli, zarrstore
 from ncgaze.cli import main
 from ncgaze.mcpserver import Files
+from ncgaze.selection import read
 from ncgaze.tools import Toolbox
 from ncgaze.zarrstore import is_zarr, open_dataset
 
@@ -255,3 +256,19 @@ def test_public_overview(url, text, capsys):
     code, out, err = run(capsys, url)
     assert code == 0, err
     assert text in out and time.monotonic() - start < 60
+
+
+def test_strided_reads_count_against_the_remote_limit(tmp_path):
+    # Thinning reads netCDF in slabs; a remote store must still see one read, or each slab
+    # would pass the download limit on its own while the total is far larger.
+    store = str(tmp_path / "steps.zarr")
+    a = zarr.open_group(store, mode="w").full(
+        name="v", shape=(40, 10, 10), chunks=(1, 10, 10), dtype="f4", fill_value=0
+    )
+    a[:] = np.arange(4000, dtype="f4").reshape(40, 10, 10)
+    every_other_step = [slice(None, None, 2), slice(None), slice(None)]
+    with open_dataset(store) as z:
+        assert read(z["v"], every_other_step, slab=100).shape == (20, 10, 10)
+        z.read_limit = 4000  # bytes; the 20 chunks this touches hold 8000
+        with pytest.raises(NcGazeError, match="would fetch 20 chunks"):
+            read(z["v"], every_other_step, slab=100)

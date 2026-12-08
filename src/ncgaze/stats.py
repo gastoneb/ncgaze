@@ -8,6 +8,7 @@ import math
 import numpy as np
 
 from .coords import as_float, is_numeric
+from .selection import dap_get, dap_slab
 
 BLOCK = 1 << 22  # elements read per block (~32 MB as float64)
 
@@ -40,11 +41,12 @@ def compute_stats(var, limit: int = BLOCK) -> dict | None:
     """Count, missing, min, max, mean and std of a variable, read block by block."""
     if not is_numeric(var):
         return None
+    limit = min(limit, dap_slab(var) or limit)  # small requests for OPeNDAP, see selection.py
     total = missing = n = 0
     mean = m2 = 0.0
     vmin, vmax = math.inf, -math.inf
     for idx in blocks(var.shape, limit):
-        a = as_float(var[idx] if idx else var[...]).ravel()
+        a = as_float(dap_get(var, idx) if idx else var[...]).ravel()
         total += a.size
         ok = a[np.isfinite(a)]
         missing += a.size - ok.size

@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import math
+import time
 
+import netCDF4
 import numpy as np
 
 from . import NcGazeError
@@ -18,6 +20,7 @@ from .coords import (
     label_variable,
     parse_time,
 )
+from .zarrstore import is_url
 
 
 def parse_assignments(items: list[str] | None) -> dict[str, str]:
@@ -164,6 +167,35 @@ def read_subset(var, index: list, limit: int) -> tuple[np.ndarray, list, int]:
 
 
 SLAB = 1 << 22  # elements read at once when thinning a strided selection
+# Some OPeNDAP servers (NOAA PSL) cut off large responses, and libnetcdf then fills the rest
+# with zeros without raising. Requests of a few MB stay well under where that starts (~10 MB).
+DAP_REQUEST_BYTES = 4_000_000
+
+
+def dap_slab(var) -> int | None:
+    """Elements one OPeNDAP request may carry for `var`, or None for files and Zarr stores."""
+    if not isinstance(var, netCDF4.Variable):
+        return None
+    try:
+        remote = is_url(var.group().filepath())
+    except ValueError:  # an in-memory dataset has no path
+        return None
+    return max(1, DAP_REQUEST_BYTES // getattr(var.dtype, "itemsize", 8)) if remote else None
+
+
+def dap_get(var, key):
+    """var[key], retrying an OPeNDAP request the server refused after a run of others.
+
+    NOAA PSL answers "NetCDF: Access failure" now and then partway through a long series of
+    requests; the same request succeeds moments later.
+    """
+    for wait in (1, 3, None):
+        try:
+            return var[key]
+        except RuntimeError:
+            if wait is None or not dap_slab(var):
+                raise
+            time.sleep(wait)
 
 
 def read(var, index: list, slab: int = SLAB) -> np.ndarray:
@@ -171,22 +203,33 @@ def read(var, index: list, slab: int = SLAB) -> np.ndarray:
 
     netCDF's own strided reads fetch element by element and can take minutes on a large
     chunked file. Read unstrided slabs of at most ~`slab` elements instead and thin them
-    in memory, splitting the selection along its outermost strided dimension.
+    in memory, splitting the selection along its outermost strided dimension. OPeNDAP reads
+    are split into small requests even when unstrided (see DAP_REQUEST_BYTES).
     """
     if not index:
         return as_float(var[...])
-    steps = [ix.step if isinstance(ix, slice) else 1 for ix in index]
-    if all(s in (None, 1) for s in steps):
+    if not isinstance(var, netCDF4.Variable):
+        # Zarr reads strided selections chunk by chunk, and a single read keeps a remote
+        # store's download limit applied to the whole selection rather than to each slab.
         return as_float(var[tuple(index)])
+    dap = dap_slab(var)
+    if dap:
+        slab = min(slab, dap)
+    steps = [ix.step if isinstance(ix, slice) else 1 for ix in index]
     whole = [slice(ix.start, ix.stop) if isinstance(ix, slice) else ix for ix in index]
     sizes = [
         slice_len(w, n) if isinstance(w, slice) else 1
         for w, n in zip(whole, var.shape, strict=True)
     ]
+    strided = any(s not in (None, 1) for s in steps)
+    if not strided and (not dap or math.prod(sizes) <= slab):
+        return as_float(dap_get(var, tuple(index)))
     if math.prod(sizes) <= slab:
         thin = tuple(slice(None, None, ix.step) for ix in index if isinstance(ix, slice))
-        return as_float(var[tuple(whole)])[thin].copy()  # copy: don't keep the slab alive
-    k = next(i for i, s in enumerate(steps) if s not in (None, 1))
+        return as_float(dap_get(var, tuple(whole)))[thin].copy()  # copy: don't keep the slab alive
+    k = next((i for i, s in enumerate(steps) if s not in (None, 1)), None)
+    if k is None:  # an unstrided OPeNDAP read: split along the outermost dimension that can
+        k = next(i for i, ix in enumerate(index) if isinstance(ix, slice) and sizes[i] > 1)
     axis = sum(isinstance(ix, slice) for ix in index[:k])  # where dimension k lands
     start, stop, step = index[k].indices(var.shape[k])
     rest = math.prod(sizes) // sizes[k]
