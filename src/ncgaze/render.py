@@ -208,7 +208,8 @@ def _stats_table(variables: list[dict]) -> Table:
         header_style="dim",
         pad_edge=False,
     )
-    t.add_column("name", style="cyan", no_wrap=True)
+    # When space runs short, wrap names rather than cut digits off the numbers.
+    t.add_column("name", style="cyan", overflow="fold", min_width=12)
     for col in ("min", "max", "mean", "std", "missing"):
         t.add_column(col, justify="right", no_wrap=True)
     t.add_column("units", style="green", no_wrap=True)

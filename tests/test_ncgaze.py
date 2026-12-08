@@ -286,3 +286,14 @@ def test_two_point_axis_has_no_middle_label():
 
     lines = lineplot(np.array([1.0, 2.0]), max_width=40, max_rows=3, ascii=True, xlabels=["1", "7"])
     assert lines[-1].plain.split() == ["1", "7"]  # was "1 7 7": the last label mid-axis
+
+
+def test_narrow_stats_table_keeps_whole_numbers(tmp_path, capsys, monkeypatch):
+    monkeypatch.setenv("COLUMNS", "80")
+    path = tmp_path / "wide.nc"
+    with netCDF4.Dataset(path, "w") as ds:  # as in ICON grid files
+        ds.createDimension("cell", 3)
+        for name in ("cell_area", "meridional_normal_primal_edge"):
+            ds.createVariable(name, "f8", ("cell",))[:] = [18777275558, 25974247368, 24906292887]
+    code, out, _ = run(capsys, path, "-s")
+    assert code == 0 and "18777275558   25974247368" in out and "…" not in out
