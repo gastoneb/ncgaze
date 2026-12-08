@@ -168,10 +168,9 @@ point of a store chunked by time step, which needs every chunk in the store.
 
 **OPeNDAP.** An OPeNDAP URL, such as a THREDDS `dodsC` link or `dap4://...`, opens through
 netCDF4: the PyPI wheels and the conda-forge build both include DAP2 and DAP4. The same
-limits on statistics apply. Some servers cut off large responses, and libnetcdf then prints
-`DAP DATADDS packet is apparently too short` and returns wrong values without an error
-(NOAA PSL's THREDDS does this above about 10 MB per read). If you see that message, select
-less data.
+limits on statistics apply. ncgaze asks for data in requests of at most 4 MB and retries a
+refused request, because some servers cut off large responses and libnetcdf then returns
+wrong values without an error (NOAA PSL's THREDDS does this above about 10 MB).
 
 ## Claude Code, Copilot and other MCP clients: `ncgaze mcp`
 

@@ -4,11 +4,29 @@
 
 First release.
 
-- Overview of NetCDF files and local Zarr v2/v3 stores: dimensions with decoded dates,
+**Command line**
+- Overview of NetCDF files and Zarr v2/v3 stores: dimensions with decoded dates,
   coordinate ranges and spacing, variables, attributes, and optional statistics (`-s`).
 - Variable view with terminal plots: colour maps, braille line plots and histograms, with an
-  ASCII fallback. Selection by index (`--isel`) or by coordinate value, date or label (`--sel`).
+  ASCII fallback. Selection by index (`--isel`) or by coordinate value, date or label (`--sel`);
+  a partial end date such as `2001-12` covers the whole month.
 - `--png` saves the plot as an image; `--json` prints the overview for scripts.
+- Curvilinear grids are drawn north up with their 2-D coordinate ranges; unstructured meshes
+  (UGRID, MPAS, ICON) get an honest summary, with mesh variables tagged as auxiliary.
+
+**Remote data**
+- Public Zarr stores on `s3://`, `gs://` and `https://` (the `remote` extra), read-only and
+  anonymous, with limits so a careless selection can't download terabytes.
+- OPeNDAP URLs, read in small requests and retried, because some servers truncate large
+  responses silently.
+
+**AI assistants**
 - `ncgaze mcp`: an MCP server that lets Claude Code, GitHub Copilot and other assistants
-  read files, compute exact statistics and look at plots.
-- Installable with pip, pipx or uv; runs on Linux, macOS and Windows, Python 3.10 or newer.
+  read files and remote stores, compute exact statistics and look at plots.
+- Means and standard deviations are area-weighted (cell areas from `cell_measures`, else
+  cos(latitude)), and every result says which weighting it used.
+- `plot` never replaces an existing file unless asked to.
+
+**Install**
+- pip, pipx or uv (`uvx ncgaze data.nc` runs it without installing); Linux, macOS and
+  Windows; Python 3.10 or newer (remote Zarr needs 3.11).
