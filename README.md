@@ -145,9 +145,15 @@ The tools, each taking a `path` so one server works for any file:
 - `plot`: returns a PNG image the model can look at, saves it to `~/.cache/ncgaze/plots/`
   (or a path you name), and includes an ASCII version for text-only models and terminals
 
-All tools except `plot` are read-only. They never silently subsample: a selection too large
-to compute exactly is refused with a hint to narrow it, and errors come back as messages the
-model can act on. The server tells the model to take every number from a tool result.
+All tools except `plot` are read-only, and `plot` never replaces an existing file unless the
+call passes `overwrite: true`. No tool silently subsamples: a selection too large to compute
+exactly is refused with a hint to narrow it, and errors come back as messages the model can
+act on. The server tells the model to take every number from a tool result.
+
+Means (and standard deviations) over latitude are area-weighted: by the cell areas a variable's
+CF `cell_measures` attribute names, or else by cos(latitude), so a global mean is not biased
+toward the poles. Each result says which weighting it used; `weights: "none"` gives plain
+averages over grid points. Sums, minima, maxima and medians are never weighted.
 
 Seeing the plot matters. Asked to map January temperature over North America in the demo
 file and describe only what it could see, Claude Code (via this server) answered:

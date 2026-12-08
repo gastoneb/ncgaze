@@ -26,8 +26,12 @@ INSTRUCTIONS = """\
 ncgaze reads NetCDF files and local Zarr stores (read-only), computes exact numbers from them
 and draws plots you can look at.
 Call `overview` first to learn a file's dimensions, coordinate ranges and variables. Take every
-number you report from a tool result instead of estimating, and give units. Means are plain
-averages over grid points, not area-weighted. If the file cannot answer a question, say so.
+number you report from a tool result instead of estimating, and give units. If the file cannot
+answer a question, say so.
+Means and standard deviations from `stats` and `reduce` are area-weighted when they average
+over latitude: by the cell areas the file names in `cell_measures`, else by cos(latitude).
+Each result's `weighting` field says which; mention it when you report the number. Sums,
+minima, maxima, medians and counts are never weighted. weights="none" gives plain averages.
 Selections use coordinate values: sel="lat=40..60, time=2001-01..2001-06" (a single value
 picks the nearest point; names work for labelled dimensions: sel="station=Cedar Creek").
 Use isel for integer indices: isel="time=-1"."""
