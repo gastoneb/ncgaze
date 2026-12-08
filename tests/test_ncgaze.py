@@ -351,3 +351,13 @@ def test_output_piped_into_head_stops_quietly(tmp_path):
     proc.stdout.read(100)
     proc.stdout.close()
     assert proc.wait(timeout=60) == 0 and b"error" not in proc.stderr.read()
+
+
+def test_a_bare_year_selects_that_year(sample, capsys):
+    # Once read as a raw time value, '2000' snapped to whichever end of the axis was nearer.
+    code, out, _ = run(capsys, sample, "tas", "--sel", "time=2000", "-P", "--ascii")
+    assert code == 0 and "time = 2000-01-16 12:00 [0]" in out
+    code, out, _ = run(capsys, sample, "flow", "--sel", "time=1999..2000", "-P", "--ascii")
+    assert code == 0 and "time = " not in out  # the whole year, every step kept
+    code, _, err = run(capsys, sample, "tas", "--sel", "time=2001..2002")
+    assert code == 2 and "no values in range" in err

@@ -112,20 +112,33 @@ _DATE = re.compile(
 )
 
 
+# A bare four-digit year on a time axis is a year, not a raw time value: '2014' means
+# 2014-01-01, and ending a range it covers the whole year. Write '2014.0' for the raw number.
+_YEAR = re.compile(r"^\s*(\d{4})\s*$")
+
+
 def parse_time(text: str, var, end: bool = False) -> float:
-    """Convert 'YYYY-MM[-DD[THH[:MM[:SS]]]]' (or a raw number) to the variable's time units.
+    """Convert 'YYYY[-MM[-DD[THH[:MM[:SS]]]]]' (or a raw number) to the variable's time units.
 
     With end=True a date names the whole period it spells out, and the start of the next
     period is returned: the end of a range '2001-01..2001-12' is 2002-01-01 (exclusive), so
     mid-month or 6-hourly steps in December are included. Raw numbers are returned as is.
     """
+    year = _YEAR.match(text)
+    if year:
+        y = int(year[1]) + (1 if end else 0)
+        try:
+            dt = cftime.datetime(y, 1, 1, calendar=calendar(var))
+            return float(cftime.date2num(dt, attr(var, "units"), calendar=calendar(var)))
+        except ValueError as e:
+            raise NcGazeError(f"invalid date {text!r}: {e}") from None
     m = _DATE.match(text)
     if not m:
         try:
             return float(text)
         except ValueError:
             raise NcGazeError(
-                f"cannot read {text!r} as a date; use YYYY-MM-DD[THH:MM[:SS]]"
+                f"cannot read {text!r} as a date; use YYYY, YYYY-MM or YYYY-MM-DD[THH:MM[:SS]]"
             ) from None
     given = [int(g) for g in m.groups() if g is not None]
     y, mo, d, h, mi, s = given + [1, 0, 0, 0][len(given) - 2 :]
@@ -142,7 +155,7 @@ def parse_time(text: str, var, end: bool = False) -> float:
 
 
 def is_date(text: str) -> bool:
-    return _DATE.match(text) is not None
+    return _DATE.match(text) is not None or _YEAR.match(text) is not None
 
 
 _SECONDS_PER = {

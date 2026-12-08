@@ -9,7 +9,8 @@ First release.
   coordinate ranges and spacing, variables, attributes, and optional statistics (`-s`).
 - Variable view with terminal plots: colour maps, braille line plots and histograms, with an
   ASCII fallback. Selection by index (`--isel`) or by coordinate value, date or label (`--sel`);
-  a partial end date such as `2001-12` covers the whole month.
+  a bare year is a date, and a partial end date such as `2001-12` or `2014` covers the
+  whole month or year.
 - `--png` saves the plot as an image; `--json` prints the overview for scripts.
 - Curvilinear grids are drawn north up with their 2-D coordinate ranges; unstructured meshes
   (UGRID, MPAS, ICON) get an honest summary, with mesh variables tagged as auxiliary.

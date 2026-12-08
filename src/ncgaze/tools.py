@@ -43,7 +43,8 @@ MAX_OVERVIEW_CHARS = 8_000
 SEL_HELP = (
     "Select by coordinate value, comma-separated DIM=VALUE pairs. A single value picks "
     "the nearest point ('lat=45.5', 'time=2001-07-01'); 'a..b' picks an inclusive range "
-    "('lat=40..60, time=2001-01..2001-06'; a partial end date covers its whole month or day). "
+    "('lat=40..60, time=2001-01..2001-06'; a partial end date covers its whole year, month "
+    "or day, so 'time=2001..2003' is three full years). "
     "Dimensions labelled by names (e.g. stations) accept a name: 'station=Cedar Creek'. "
     "Omit to use the whole variable."
 )
