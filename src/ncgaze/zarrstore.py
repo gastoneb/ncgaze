@@ -13,8 +13,11 @@ from __future__ import annotations
 
 import base64
 import contextlib
+import importlib
 import math
 import os
+import re
+import sys
 
 import numpy as np
 
@@ -31,7 +34,23 @@ INTERNAL_ATTRS = {
 }
 
 
+# Remote stores are read anonymously; a read that would fetch more than this many bytes
+# (uncompressed, whole chunks) is refused, so a time series through a store chunked by time
+# step cannot quietly download terabytes.
+REMOTE_READ_LIMIT = 500_000_000
+
+
+def is_url(path: str) -> bool:
+    return re.match(r"[a-zA-Z][a-zA-Z0-9+.-]*://", str(path)) is not None
+
+
 def is_zarr(path: str) -> bool:
+    if is_url(path):
+        # Object stores (s3://, gs://) hold only Zarr for ncgaze. Over http(s) the path must
+        # say .zarr; anything else (THREDDS dodsC, dap4://) goes to netCDF4 as OPeNDAP.
+        scheme, _, rest = path.partition("://")
+        netcdf = scheme.lower() in ("http", "https", "dap2", "dap4", "file")
+        return not netcdf or ".zarr" in rest.split("?")[0].lower()
     p = path.rstrip("/" + os.sep)
     if p.endswith(".zarr"):
         return True
@@ -39,6 +58,8 @@ def is_zarr(path: str) -> bool:
 
 
 def open_zarr(path: str) -> ZarrDataset:
+    if is_url(path):
+        return _open_remote(path)
     try:
         import zarr
     except ImportError:
@@ -53,6 +74,48 @@ def open_zarr(path: str) -> ZarrDataset:
     except Exception as e:
         raise NcGazeError(f"cannot open Zarr store {path}: {e}") from None
     return ZarrDataset(path, node)
+
+
+def _open_remote(url: str) -> ZarrDataset:
+    """Open s3://, gs:// or http(s):// read-only and anonymously, with zarr-python 3 and fsspec."""
+    scheme, _, rest = url.partition("://")
+    scheme = scheme.lower()
+    if scheme in ("gs", "gcs"):
+        # Public buckets are served over HTTPS too: no gcsfs and Google auth stack needed.
+        # Without listing, this needs consolidated metadata, which public stores have.
+        scheme, target = "https", f"https://storage.googleapis.com/{rest}"
+    else:
+        target = url
+    try:
+        import zarr
+
+        big = int(zarr.__version__.split(".")[0]) >= 3
+        importlib.import_module("fsspec")
+        importlib.import_module("s3fs" if scheme == "s3" else "aiohttp")
+    except ImportError:
+        big = False
+    if not big:
+        if sys.version_info < (3, 11):
+            raise NcGazeError(
+                "remote Zarr stores need zarr-python 3, which needs Python 3.11 or newer"
+            )
+        raise NcGazeError(
+            "reading remote Zarr stores needs the remote extra: pip install 'ncgaze[remote]', "
+            "or run: uvx --from 'ncgaze[remote]' ncgaze URL"
+        )
+    # Each chunk is one request, so latency dominates: fetch many at once. A coordinate
+    # stored in thousands of tiny chunks (MUR SST's time) reads ~6x faster this way.
+    zarr.config.set({"async.concurrency": 64})
+    options = (
+        {"anon": True, "config_kwargs": {"max_pool_connections": 64}} if scheme == "s3" else {}
+    )
+    try:
+        node = zarr.open(target.rstrip("/"), mode="r", storage_options=options)
+    except FileNotFoundError:
+        raise NcGazeError(f"no Zarr store at {url}") from None
+    except Exception as e:
+        raise NcGazeError(f"cannot open Zarr store {url}: {type(e).__name__}: {e}") from None
+    return ZarrDataset(url, node, read_limit=REMOTE_READ_LIMIT)
 
 
 class ZarrDimension:
@@ -71,8 +134,12 @@ def _zarr_format(node) -> int:
 
 
 class ZarrGroup:
+    read_limit: int | None = None  # bytes one read may fetch; None for local stores
+
     def __init__(self, node, name: str, parent: ZarrGroup | None, path: str):
         self._node, self.name, self.parent, self.path = node, name, parent, path
+        if parent is not None:
+            self.read_limit = parent.read_limit
         self.variables: dict[str, ZarrVariable] = {}
         self.dimensions: dict[str, ZarrDimension] = {}
         self.groups: dict[str, ZarrGroup] = {}
@@ -113,9 +180,10 @@ class ZarrGroup:
 
 
 class ZarrDataset(ZarrGroup):
-    def __init__(self, source: str, node):
+    def __init__(self, source: str, node, read_limit: int | None = None):
         import zarr
 
+        self.read_limit = read_limit
         self.data_model = f"ZARR v{_zarr_format(node)}"
         self.disk_format = "ZARR"
         if isinstance(node, zarr.Array):  # a store holding a single array
@@ -219,10 +287,40 @@ class ZarrVariable:
         if not isinstance(key, tuple):
             key = (key,)
         fancy = any(isinstance(k, (list, np.ndarray)) for k in key)
+        limit = self._group.read_limit
+        if limit is not None and self.ndim:
+            self._check_read(key, limit)
         raw = np.asarray(self._array.oindex[key] if fancy else self._array[key])
         if not self.is_numeric:
             return raw
         return mask_and_scale(raw, self._attrs, self._fill)
+
+    def _check_read(self, key: tuple, limit: int) -> None:
+        """Refuse a read whose chunks add up to more than `limit` bytes."""
+        chunks = self.chunking()
+        if chunks == "contiguous":
+            chunks = list(self.shape)
+        i = next((i for i, k in enumerate(key) if k is Ellipsis), None)  # `in` trips on arrays
+        if i is not None:
+            key = key[:i] + (slice(None),) * (self.ndim - len(key) + 1) + key[i + 1 :]
+        key = key + (slice(None),) * (self.ndim - len(key))
+        touched = 1
+        for k, n, c in zip(key, self.shape, chunks, strict=True):
+            if isinstance(k, slice):
+                idx = range(*k.indices(n))
+                if not idx:
+                    return
+                lo, hi = min(idx[0], idx[-1]), max(idx[0], idx[-1])
+                touched *= min(len(idx), hi // c - lo // c + 1)
+            elif isinstance(k, (list, np.ndarray)):
+                touched *= len(np.unique(np.asarray(k) % n // c))
+        nbytes = touched * math.prod(chunks) * np.dtype(self._array.dtype).itemsize
+        if nbytes > limit:
+            raise NcGazeError(
+                f"reading this from {self.name!r} would fetch {touched:,} chunks "
+                f"({nbytes / 1e9:,.1f} GB uncompressed) from a remote store, more than the "
+                f"{limit / 1e9:g} GB limit; select a smaller region, or work on a local copy"
+            )
 
 
 def _py(value):
@@ -264,4 +362,44 @@ def open_dataset(path: str):
         return open_zarr(path)
     import netCDF4
 
-    return netCDF4.Dataset(path, "r")
+    if not is_url(path):
+        return netCDF4.Dataset(path, "r")
+    # libnetcdf prints curl and DAP parser messages (sometimes a whole HTML error page) to
+    # stderr; keep them out of the way and report the useful line in the error instead.
+    with _captured_stderr() as captured:
+        try:
+            return netCDF4.Dataset(path, "r")
+        except OSError as e:
+            detail = next((ln for ln in captured() if "curl error:" in ln), None)
+            reason = e.strerror or str(e)
+            if detail:
+                reason += f" ({detail.split('curl error:', 1)[1].strip()})"
+            raise NcGazeError(
+                f"cannot open {path} as OPeNDAP: {reason} "
+                "(Zarr URLs start with s3:// or gs://, or contain .zarr)"
+            ) from None
+
+
+@contextlib.contextmanager
+def _captured_stderr():
+    """Redirect file descriptor 2 (where C libraries write) to a temporary file."""
+    import tempfile
+
+    try:
+        sys.stderr.flush()
+        saved = os.dup(2)
+    except (OSError, ValueError):  # no real stderr, e.g. under some embedders
+        yield list
+        return
+    with tempfile.TemporaryFile(mode="w+b") as tmp:
+        os.dup2(tmp.fileno(), 2)
+
+        def lines() -> list[str]:
+            tmp.seek(0)
+            return tmp.read().decode(errors="replace").splitlines()
+
+        try:
+            yield lines
+        finally:
+            os.dup2(saved, 2)
+            os.close(saved)
