@@ -16,6 +16,8 @@ xr = pytest.importorskip("xarray")
 zarr = pytest.importorskip("zarr")
 
 VARS = ["tas", "anomaly", "flow", "station_name"]
+# zarr-python 2 reads and writes only Zarr v2 stores; zarr-python 3 does both.
+FORMATS = ["v2", "v3"] if int(zarr.__version__.split(".")[0]) >= 3 else ["v2"]
 
 
 @pytest.fixture(autouse=True)
@@ -28,17 +30,22 @@ def files(tmp_path_factory):
     d = tmp_path_factory.mktemp("zarr")
     nc = make_sample(str(d / "sample.nc"))
     with xr.open_dataset(nc) as ds:
-        for fmt in (2, 3):
-            ds[VARS].to_zarr(d / f"v{fmt}.zarr", mode="w", zarr_format=fmt, consolidated=fmt == 2)
+        for fmt in FORMATS:
+            n = int(fmt[1])
+            ds[VARS].to_zarr(d / f"{fmt}.zarr", mode="w", zarr_format=n, consolidated=n == 2)
     # A plain store, not written by xarray: nested groups, no dimension names, int fill 0.
     root = zarr.open_group(str(d / "plain.zarr"), mode="w")
     root.attrs["title"] = "plain"
     sub = root.create_group("model")
-    a = sub.create_array("counts", shape=(4, 5), dtype="i4", fill_value=0)
+    a = sub.full(name="counts", shape=(4, 5), dtype="i4", fill_value=0)
     a[:] = np.arange(20).reshape(4, 5)
     a.attrs["units"] = "1"
-    return {"nc": nc, "v2": str(d / "v2.zarr"), "v3": str(d / "v3.zarr"),
-            "plain": str(d / "plain.zarr")}
+    return {
+        "nc": nc,
+        "v2": str(d / "v2.zarr"),
+        "v3": str(d / "v3.zarr"),
+        "plain": str(d / "plain.zarr"),
+    }
 
 
 def run(capsys, *argv):
@@ -47,7 +54,7 @@ def run(capsys, *argv):
     return code, out, err
 
 
-@pytest.mark.parametrize("fmt", ["v2", "v3"])
+@pytest.mark.parametrize("fmt", FORMATS)
 def test_values_match_netcdf(files, fmt):
     with netCDF4.Dataset(files["nc"]) as nc, open_dataset(files[fmt]) as z:
         assert z.data_model == f"ZARR {fmt}"
@@ -61,12 +68,18 @@ def test_values_match_netcdf(files, fmt):
         assert list(z["station_name"][:]) == list(nc["station_name"][:])
 
 
-@pytest.mark.parametrize("fmt", ["v2", "v3"])
+@pytest.mark.parametrize("fmt", FORMATS)
 def test_cli_overview_and_stats(files, fmt, capsys):
     code, out, _ = run(capsys, files[fmt], "-s")
     assert code == 0
-    for text in (f"format       ZARR {fmt}", "2000-01-16 12:00 → 2000-06-15 00:00", "monthly",
-                 "-87.5 → 87.5 degrees_north", "Near-surface air temperature", "1.5%"):
+    for text in (
+        f"format       ZARR {fmt}",
+        "2000-01-16 12:00 → 2000-06-15 00:00",
+        "monthly",
+        "-87.5 → 87.5 degrees_north",
+        "Near-surface air temperature",
+        "1.5%",
+    ):
         assert text in out, text
     code, out, _ = run(capsys, files[fmt], "--json", "-s")
     tas = next(v for v in json.loads(out)["root"]["variables"] if v["name"] == "tas")
@@ -76,7 +89,7 @@ def test_cli_overview_and_stats(files, fmt, capsys):
     assert tas["stats"]["mean"] == pytest.approx(float(ref.mean()), rel=1e-9)
 
 
-@pytest.mark.parametrize("fmt", ["v2", "v3"])
+@pytest.mark.parametrize("fmt", FORMATS)
 def test_plots_and_selection(files, fmt, capsys):
     code, out, _ = run(capsys, files[fmt], "tas", "--sel", "time=2000-03-10", "--width", "80")
     assert code == 0 and "time = 2000-03-15 12:00 [2]" in out and "@" in out
@@ -86,9 +99,10 @@ def test_plots_and_selection(files, fmt, capsys):
 
 def test_tools_on_zarr(files):
     args = {"variable": "tas", "sel": "lat=40..60"}
-    with netCDF4.Dataset(files["nc"]) as nc, open_dataset(files["v3"]) as z:
+    store = files[FORMATS[-1]]
+    with netCDF4.Dataset(files["nc"]) as nc, open_dataset(store) as z:
         expect = json.loads(Toolbox(nc, files["nc"]).call("stats", args).text)
-        got = json.loads(Toolbox(z, files["v3"]).call("stats", args).text)
+        got = json.loads(Toolbox(z, store).call("stats", args).text)
     for key in ("count", "valid", "missing", "min", "max", "mean", "max_at"):
         assert got[key] == expect[key], key
 
@@ -106,5 +120,5 @@ def test_plain_store(files, capsys):
 
 
 def test_missing_store(files, capsys):
-    code, _, err = run(capsys, files["v3"].replace("v3", "nope"))
+    code, _, _ = run(capsys, files["v2"].replace("v2", "nope"))
     assert code == 2

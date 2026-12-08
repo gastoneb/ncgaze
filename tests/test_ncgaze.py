@@ -33,10 +33,25 @@ def run(capsys, *argv):
 def test_overview(sample, capsys):
     code, out, _ = run(capsys, sample)
     assert code == 0
-    for text in ("NETCDF4", "Dimensions", "time", "unlimited", "2000-01-16 12:00 →",
-                 "monthly", "-87.5 → 87.5", "Δ 5", "tas", "Near-surface air temperature",
-                 "time_bnds aux", "crs aux", "station_name aux", "group /forecast",
-                 "Global attributes", "use -a", "Galt, Winnipeg, Hope, Mission (station_name)"):
+    for text in (
+        "NETCDF4",
+        "Dimensions",
+        "time",
+        "unlimited",
+        "2000-01-16 12:00 →",
+        "monthly",
+        "-87.5 → 87.5",
+        "Δ 5",
+        "tas",
+        "Near-surface air temperature",
+        "time_bnds aux",
+        "crs aux",
+        "station_name aux",
+        "group /forecast",
+        "Global attributes",
+        "use -a",
+        "Galt, Winnipeg, Hope, Mission (station_name)",
+    ):
         assert text in out, text
 
 
@@ -60,8 +75,8 @@ def test_map_ascii(sample, capsys):
     assert "time = 2000-01-16 12:00 [0]" in out
     assert "y: lat [degrees_north]" in out
     lines = out.splitlines()
-    north = next(i for i, l in enumerate(lines) if l.strip().startswith("87.5 |"))
-    south = next(i for i, l in enumerate(lines) if l.strip().startswith("-87.5 |"))
+    north = next(i for i, line in enumerate(lines) if line.strip().startswith("87.5 |"))
+    south = next(i for i, line in enumerate(lines) if line.strip().startswith("-87.5 |"))
     assert north < south  # ascending latitude is flipped so north is up
     assert "@" in out and "." in out
 
@@ -140,7 +155,7 @@ def test_stats_blockwise(tmp_path):
     data = np.random.default_rng(1).normal(10, 3, size=(13, 17, 11))
     data[2, 3, :] = np.nan
     with netCDF4.Dataset(path, "w") as ds:
-        for name, n in zip("abc", data.shape):
+        for name, n in zip("abc", data.shape, strict=True):
             ds.createDimension(name, n)
         v = ds.createVariable("v", "f8", ("a", "b", "c"))
         v[:] = data

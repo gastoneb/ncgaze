@@ -1,0 +1,61 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: prefix-dev/setup-pixi@v0.11.3
+        with:
+          manifest-path: pyproject.toml
+          environments: lint
+      - run: pixi run -e lint lint
+
+  # The locked development environment: conda-forge netCDF/HDF5, MCP and matplotlib.
+  test:
+    name: test (pixi, ${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: prefix-dev/setup-pixi@v0.11.3
+        with:
+          manifest-path: pyproject.toml
+          environments: test
+      - run: pixi run -e test test
+
+  # What users get from pip, at the oldest and newest supported Python. Python 3.10 resolves
+  # to zarr-python 2, which covers the Zarr v2 code path; 3.15 waits on numcodecs wheels.
+  pip:
+    name: pip (Python ${{ matrix.python }}, ${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        python: ["3.10", "3.14"]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - run: python -m pip install ".[test,zarr,mcp]"
+      - run: python -m pytest

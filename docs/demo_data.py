@@ -18,8 +18,9 @@ from pathlib import Path
 import netCDF4
 import numpy as np
 
-RELIEF_URL = ("https://oceania.generic-mapping-tools.org/server/earth/earth_relief/"
-              "earth_relief_15m_g.grd")
+RELIEF_URL = (
+    "https://oceania.generic-mapping-tools.org/server/earth/earth_relief/earth_relief_15m_g.grd"
+)
 RELIEF_SOURCE = "SRTM15+ v2.7 (Tozer et al., 2019) via GMT earth_relief_15m"
 RELIEF_DOI = "https://doi.org/10.1029/2019EA000658"
 RES = 1.0  # output grid spacing in degrees; a multiple of the relief's 0.25°
@@ -50,15 +51,20 @@ def relief_on_grid(path: Path, res: float):
     Returns (lat, lon, elevation, land_elevation, land_fraction): mean height including
     sea floor, mean height of the land part (0 at sea), and the fraction of points above 0 m.
     """
-    k = int(round(res / 0.25))
+    k = round(res / 0.25)
     with netCDF4.Dataset(path) as ds:
         z = np.asarray(ds["z"][:-1, :-1], dtype="f8")  # drop the duplicated 90°N row, 180° column
     ny, nx = z.shape[0] // k, z.shape[1] // k
-    cells = z[:ny * k, :nx * k].reshape(ny, k, nx, k)
+    cells = z[: ny * k, : nx * k].reshape(ny, k, nx, k)
     lat = -90 + res * (np.arange(ny) + 0.5)
     lon = -180 + res * (np.arange(nx) + 0.5)
-    return (lat, lon, cells.mean(axis=(1, 3)), np.maximum(cells, 0).mean(axis=(1, 3)),
-            (cells > 0).mean(axis=(1, 3)))
+    return (
+        lat,
+        lon,
+        cells.mean(axis=(1, 3)),
+        np.maximum(cells, 0).mean(axis=(1, 3)),
+        (cells > 0).mean(axis=(1, 3)),
+    )
 
 
 def blur(field: np.ndarray, radius: int, passes: int = 3) -> np.ndarray:
@@ -67,8 +73,9 @@ def blur(field: np.ndarray, radius: int, passes: int = 3) -> np.ndarray:
     for _ in range(passes):
         out = sum(np.roll(out, s, axis=1) for s in range(-radius, radius + 1)) / (2 * radius + 1)
         padded = np.pad(out, ((radius, radius), (0, 0)), mode="edge")
-        out = sum(padded[radius + s:radius + s + out.shape[0]]
-                  for s in range(-radius, radius + 1)) / (2 * radius + 1)
+        out = sum(
+            padded[radius + s : radius + s + out.shape[0]] for s in range(-radius, radius + 1)
+        ) / (2 * radius + 1)
     return out
 
 
@@ -81,8 +88,12 @@ def smooth_noise(rng, shape, scale):
     y0, x0 = y.astype(int), x.astype(int)
     fy, fx = (y - y0)[:, None], (x - x0)[None, :]
     c = coarse
-    return ((1 - fy) * (1 - fx) * c[np.ix_(y0, x0)] + fy * (1 - fx) * c[np.ix_(y0 + 1, x0)]
-            + (1 - fy) * fx * c[np.ix_(y0, x0 + 1)] + fy * fx * c[np.ix_(y0 + 1, x0 + 1)])
+    return (
+        (1 - fy) * (1 - fx) * c[np.ix_(y0, x0)]
+        + fy * (1 - fx) * c[np.ix_(y0 + 1, x0)]
+        + (1 - fy) * fx * c[np.ix_(y0, x0 + 1)]
+        + fy * fx * c[np.ix_(y0 + 1, x0 + 1)]
+    )
 
 
 def weather_noise(rng, shape):
@@ -98,14 +109,24 @@ def temperature_model(lat, lon, land_elev, land):
     inland = np.clip(0.45 * land + 0.55 * blur(land, 4), 0, 1)
     # zonal annual means close to observed (27 °C at the equator, about 14 °C at 40°, -18 °C at
     # the North Pole); high-latitude seas stay milder than land, Antarctica colder still
-    mean = (301 - 22 * s2 - 33 * s2 ** 2 + 8 * s2 * (1 - inland)
-            - 10 * s2 * south * land - 0.0055 * land_elev)
+    mean = (
+        301
+        - 22 * s2
+        - 33 * s2**2
+        + 8 * s2 * (1 - inland)
+        - 10 * s2 * south * land
+        - 0.0055 * land_elev
+    )
     # warm North Atlantic drift (milder Europe) and hot subtropical deserts
-    drift = np.exp(-((lat[:, None] - 55) / 15) ** 2 - (lon[None, :] / 40) ** 2)
+    drift = np.exp(-(((lat[:, None] - 55) / 15) ** 2) - (lon[None, :] / 40) ** 2)
     mean = mean + 9 * drift * (1 - 0.4 * inland)
-    mean = mean + 5 * inland * np.exp(-((np.abs(lat[:, None]) - 24) / 9) ** 2)
-    amplitude = ((1 + 30 * np.abs(np.sin(phi)) ** 1.5) * (0.15 + 0.85 * inland)
-                 * np.where(south, 0.6, 1.0) * (1 - 0.5 * drift))
+    mean = mean + 5 * inland * np.exp(-(((np.abs(lat[:, None]) - 24) / 9) ** 2))
+    amplitude = (
+        (1 + 30 * np.abs(np.sin(phi)) ** 1.5)
+        * (0.15 + 0.85 * inland)
+        * np.where(south, 0.6, 1.0)
+        * (1 - 0.5 * drift)
+    )
     lag = 18 + 35 * (1 - inland)  # land responds to the sun faster than the sea
     return mean, amplitude, lag
 
@@ -155,8 +176,11 @@ def make_demo(outdir: str | Path) -> Path:
             v[:] = values
 
         z = ds.createVariable("elevation", "f4", ("lat", "lon"), zlib=True)
-        z.standard_name, z.long_name, z.units = ("height_above_mean_sea_level",
-                                                 "Surface elevation (sea floor negative)", "m")
+        z.standard_name, z.long_name, z.units = (
+            "height_above_mean_sea_level",
+            "Surface elevation (sea floor negative)",
+            "m",
+        )
         z.source = RELIEF_SOURCE
         z[:] = elevation
         mask = ds.createVariable("land_fraction", "f4", ("lat", "lon"), zlib=True)
@@ -164,11 +188,21 @@ def make_demo(outdir: str | Path) -> Path:
         mask.source = RELIEF_SOURCE
         mask[:] = land
 
-        tas = ds.createVariable("tas", "f4", ("time", "lat", "lon"), zlib=True, complevel=4,
-                                chunksizes=(1, lat.size, lon.size), fill_value=np.float32(1e20),
-                                least_significant_digit=2)
-        tas.standard_name, tas.long_name, tas.units = ("air_temperature",
-                                                       "Near-surface air temperature", "K")
+        tas = ds.createVariable(
+            "tas",
+            "f4",
+            ("time", "lat", "lon"),
+            zlib=True,
+            complevel=4,
+            chunksizes=(1, lat.size, lon.size),
+            fill_value=np.float32(1e20),
+            least_significant_digit=2,
+        )
+        tas.standard_name, tas.long_name, tas.units = (
+            "air_temperature",
+            "Near-surface air temperature",
+            "K",
+        )
         tas.comment = "synthetic"
         weather = weather_noise(rng, shape)
         for d in range(DAYS):
@@ -181,8 +215,11 @@ def make_demo(outdir: str | Path) -> Path:
         slon = ds.createVariable("station_lon", "f4", ("station",))
         slat.units, slon.units = "degrees_north", "degrees_east"
         q = ds.createVariable("discharge", "f4", ("time", "station"), zlib=True)
-        q.standard_name, q.long_name, q.units = ("water_volume_transport_in_river_channel",
-                                                 "River discharge", "m3 s-1")
+        q.standard_name, q.long_name, q.units = (
+            "water_volume_transport_in_river_channel",
+            "River discharge",
+            "m3 s-1",
+        )
         q.coordinates = "station_name station_lat station_lon"
         q.comment = "synthetic"
         for i, (sname, y, x, regime) in enumerate(STATIONS):
@@ -193,6 +230,7 @@ def make_demo(outdir: str | Path) -> Path:
 
 def make_zarr(nc_path: Path) -> Path:
     import xarray as xr
+
     store = nc_path.with_suffix(".zarr")
     with xr.open_dataset(nc_path) as ds:
         ds.to_zarr(store, mode="w", zarr_format=3, consolidated=False)

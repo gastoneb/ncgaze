@@ -7,8 +7,7 @@ import math
 import numpy as np
 
 from . import NcGazeError
-from .coords import (as_float, find_coord, fmt_num, is_numeric, is_time, label_variable,
-                     parse_time)
+from .coords import as_float, find_coord, fmt_num, is_numeric, is_time, label_variable, parse_time
 
 
 def parse_assignments(items: list[str] | None) -> dict[str, str]:
@@ -29,8 +28,9 @@ def _int(text: str, dim: str) -> int:
     try:
         return int(text)
     except ValueError:
-        raise NcGazeError(f"--isel {dim}: {text!r} is not an integer index "
-                             f"(use --sel for coordinate values)") from None
+        raise NcGazeError(
+            f"--isel {dim}: {text!r} is not an integer index (use --sel for coordinate values)"
+        ) from None
 
 
 def parse_isel(dim: str, spec: str, size: int) -> int | slice:
@@ -71,8 +71,9 @@ def parse_sel(dim: str, spec: str, coord, labels=None) -> int | slice:
     if (coord is None or not is_numeric(coord)) and labels is not None:
         return parse_label(dim, spec, labels)
     if coord is None or not is_numeric(coord):
-        raise NcGazeError(f"dimension {dim!r} has no numeric coordinate variable; "
-                             f"use --isel {dim}=INDEX")
+        raise NcGazeError(
+            f"dimension {dim!r} has no numeric coordinate variable; use --isel {dim}=INDEX"
+        )
     vals = as_float(coord[:])
     if not np.isfinite(vals).any():
         raise NcGazeError(f"coordinate {dim!r} has no valid values")
@@ -96,7 +97,8 @@ def parse_sel(dim: str, spec: str, coord, labels=None) -> int | slice:
         if not hit.size:
             raise NcGazeError(
                 f"--sel {dim}={spec}: no values in range "
-                f"(coordinate spans {fmt_num(np.nanmin(vals))} … {fmt_num(np.nanmax(vals))})")
+                f"(coordinate spans {fmt_num(np.nanmin(vals))} … {fmt_num(np.nanmax(vals))})"
+            )
         return slice(int(hit[0]), int(hit[-1]) + 1, 1)
     return int(np.nanargmin(np.abs(vals - conv(spec))))
 
@@ -107,8 +109,10 @@ def build_index(var, group, isel: dict[str, str], sel: dict[str, str]) -> list:
     for flag, mapping in (("isel", isel), ("sel", sel)):
         for dim, spec in mapping.items():
             if dim not in dims:
-                raise NcGazeError(f"--{flag}: {var.name!r} has no dimension {dim!r} "
-                                     f"(its dimensions: {', '.join(dims) or 'none'})")
+                raise NcGazeError(
+                    f"--{flag}: {var.name!r} has no dimension {dim!r} "
+                    f"(its dimensions: {', '.join(dims) or 'none'})"
+                )
             i = dims.index(dim)
             if flag == "isel":
                 index[i] = parse_isel(dim, spec, var.shape[i])

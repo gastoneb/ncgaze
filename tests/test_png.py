@@ -10,7 +10,7 @@ from sample import make_sample
 
 pytest.importorskip("matplotlib")
 
-from ncgaze.figure import render  # noqa: E402
+from ncgaze.figure import render
 
 PNG = b"\x89PNG\r\n\x1a\n"
 
@@ -20,13 +20,16 @@ def sample(tmp_path_factory):
     return make_sample(str(tmp_path_factory.mktemp("png") / "sample.nc"))
 
 
-@pytest.mark.parametrize("variable, options, words", [
-    ("tas", PlotOptions(isel=pa(["time=0"])), ["map of tas", "time = 2000-01-16"]),
-    ("tas", PlotOptions(sel=pa(["lat=40", "lon=0"])), ["line of tas"]),          # time axis
-    ("flow", PlotOptions(mode="line", isel=pa(["time=0"])), ["line of flow"]),   # station bars
-    ("ua", PlotOptions(isel=pa(["time=0", "lon=0"])), ["map of ua"]),            # positive=down
-    ("tas", PlotOptions(mode="hist"), ["hist of tas", "missing"]),
-])
+@pytest.mark.parametrize(
+    "variable, options, words",
+    [
+        ("tas", PlotOptions(isel=pa(["time=0"])), ["map of tas", "time = 2000-01-16"]),
+        ("tas", PlotOptions(sel=pa(["lat=40", "lon=0"])), ["line of tas"]),  # time axis
+        ("flow", PlotOptions(mode="line", isel=pa(["time=0"])), ["line of flow"]),  # station bars
+        ("ua", PlotOptions(isel=pa(["time=0", "lon=0"])), ["map of ua"]),  # positive=down
+        ("tas", PlotOptions(mode="hist"), ["hist of tas", "missing"]),
+    ],
+)
 def test_render(sample, variable, options, words):
     with open_dataset(sample) as ds:
         png, caption = render(*find_variable(ds, None, variable), options)
@@ -36,6 +39,7 @@ def test_render(sample, variable, options, words):
 
 def test_render_refuses_a_single_value(sample):
     from ncgaze import NcGazeError
+
     with open_dataset(sample) as ds, pytest.raises(NcGazeError, match="single value"):
         render(*find_variable(ds, None, "tas"), PlotOptions(isel=pa(["time=0,lat=0,lon=0"])))
 

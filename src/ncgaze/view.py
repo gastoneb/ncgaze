@@ -19,7 +19,7 @@ LIMITS = {"map": 4_000_000, "line": 2_000_000, "hist": 10_000_000, "value": 1}
 
 @dataclass
 class PlotOptions:
-    mode: str = "auto"                  # auto | map | line | hist | none
+    mode: str = "auto"  # auto | map | line | hist | none
     isel: dict = field(default_factory=dict)
     sel: dict = field(default_factory=dict)
     cmap: str = "auto"
@@ -35,12 +35,13 @@ class PlotOptions:
 @dataclass
 class Plan:
     """What to draw, after selection: shared by the terminal and PNG renderers."""
-    mode: str              # value | line | hist | map
-    data: np.ndarray       # the values read (NaN where missing)
-    used: list             # the index actually read, one entry per dimension
-    kept: list[int]        # dimensions left free (the plot's axes)
-    auto: list[str]        # dimensions fixed automatically
-    stride: int            # >1 when the read was thinned to fit the size limit
+
+    mode: str  # value | line | hist | map
+    data: np.ndarray  # the values read (NaN where missing)
+    used: list  # the index actually read, one entry per dimension
+    kept: list[int]  # dimensions left free (the plot's axes)
+    auto: list[str]  # dimensions fixed automatically
+    stride: int  # >1 when the read was thinned to fit the size limit
     units: str
 
 
@@ -59,8 +60,10 @@ def prepare(group, var, o: PlotOptions) -> Plan:
     if mode == "map":
         if len(kept) < 2:
             names = ", ".join(dims[i] for i in kept) or "none"
-            raise NcGazeError(f"a map needs two dimensions longer than 1, but the selection "
-                              f"leaves {len(kept)} ({names}); try --plot line or --plot hist")
+            raise NcGazeError(
+                f"a map needs two dimensions longer than 1, but the selection "
+                f"leaves {len(kept)} ({names}); try --plot line or --plot hist"
+            )
         for i in kept[:-2]:  # fix leading dims (time, level) at their first index
             index[i] = index[i].indices(shape[i])[0]
             auto.append(dims[i])
@@ -94,7 +97,9 @@ def map_axes(group, var, plan: Plan):
     ylab, yunits, ynum = dim_labels(group, dims[yi], np.arange(shape[yi])[plan.used[yi]])
     xaxis = dim_labels(group, dims[xi], np.arange(shape[xi])[plan.used[xi]])
     ycoord = find_coord(group, dims[yi])
-    top_large = str(attr(ycoord, "positive", "up")).lower() != "down" if ycoord is not None else True
+    top_large = (
+        str(attr(ycoord, "positive", "up")).lower() != "down" if ycoord is not None else True
+    )
     data = plan.data
     if ynum is not None and len(ynum) > 1 and (ynum[-1] > ynum[0]) == top_large:
         data, ylab, ynum = data[::-1], ylab[::-1], ynum[::-1]
@@ -108,22 +113,36 @@ def show(console: Console, group, var, o: PlotOptions) -> None:
         preview(console, var)
         return
     plan = prepare(group, var, o)
-    mode, data, used, kept, stride, units = (plan.mode, plan.data, plan.used, plan.kept,
-                                             plan.stride, plan.units)
+    mode, data, used, kept, stride, units = (
+        plan.mode,
+        plan.data,
+        plan.used,
+        plan.kept,
+        plan.stride,
+        plan.units,
+    )
     shape, dims = var.shape, var.dimensions
     line = selection_text(group, var, used)
     if line is not None:
         console.print(line)
         if plan.auto:
-            console.print(Text(f"           {', '.join(plan.auto)} chosen automatically; "
-                               f"change with --isel DIM=INDEX or --sel DIM=VALUE", style="dim"))
+            console.print(
+                Text(
+                    f"           {', '.join(plan.auto)} chosen automatically; "
+                    f"change with --isel DIM=INDEX or --sel DIM=VALUE",
+                    style="dim",
+                )
+            )
     width = o.width or console.width
     height = o.height or max(8, console.height - 7)
     ascii = o.ascii or console.color_system is None or console.no_color
 
     if mode == "value":
-        console.print(Text.assemble(("value  ", "dim"), (fmt_num(data.item(), 8), "bold"),
-                                    f" {units}" if units else ""))
+        console.print(
+            Text.assemble(
+                ("value  ", "dim"), (fmt_num(data.item(), 8), "bold"), f" {units}" if units else ""
+            )
+        )
         return
 
     title = Text(var.name, style="bold cyan")
@@ -145,22 +164,42 @@ def show(console: Console, group, var, o: PlotOptions) -> None:
         labels, xunits, _ = dim_labels(group, dims[i], positions)
         title.append(f"  along {dims[i]}" + (f" [{xunits}]" if xunits else ""), style="dim")
         console.print(title)
-        _print(console, lineplot(data, max_width=width, max_rows=min(height, 25), ascii=ascii,
-                                 xlabels=labels))
+        _print(
+            console,
+            lineplot(data, max_width=width, max_rows=min(height, 25), ascii=ascii, xlabels=labels),
+        )
         return
 
     # map
     yi, xi = kept
     data, (ylab, yunits, _), (xlab, xunits, _) = map_axes(group, var, plan)
     vmin, vmax, cmap = scale(data, o)
-    title.append(f"  y: {dims[yi]}" + (f" [{yunits}]" if yunits else "") +
-                 f"  x: {dims[xi]}" + (f" [{xunits}]" if xunits else ""), style="dim")
+    title.append(
+        f"  y: {dims[yi]}"
+        + (f" [{yunits}]" if yunits else "")
+        + f"  x: {dims[xi]}"
+        + (f" [{xunits}]" if xunits else ""),
+        style="dim",
+    )
     console.print(title)
     if not np.isfinite(data).any():
         console.print(Text("(all values in this slice are missing)", style="yellow"))
         return
-    _print(console, heatmap(data, vmin=vmin, vmax=vmax, cmap=cmap, max_width=width,
-                            max_rows=height, ascii=ascii, ylabels=ylab, xlabels=xlab, units=units))
+    _print(
+        console,
+        heatmap(
+            data,
+            vmin=vmin,
+            vmax=vmax,
+            cmap=cmap,
+            max_width=width,
+            max_rows=height,
+            ascii=ascii,
+            ylabels=ylab,
+            xlabels=xlab,
+            units=units,
+        ),
+    )
 
 
 def _print(console: Console, lines: list[Text]) -> None:
@@ -193,9 +232,14 @@ def scale(data: np.ndarray, o: PlotOptions) -> tuple[float, float, str]:
 
 def selection_text(group, var, index: list) -> Text | None:
     """'selection  time = 2023-01-15 [14] · lat = 20.5 … 74.5 degrees_north [110:165]'."""
-    fixed = [(d, ix) for d, ix in zip(var.dimensions, index) if not isinstance(ix, slice)]
-    ranged = [(d, ix, n) for d, ix, n in zip(var.dimensions, index, var.shape)
-              if isinstance(ix, slice) and slice_len(ix, n) < n]
+    fixed = [
+        (d, ix) for d, ix in zip(var.dimensions, index, strict=True) if not isinstance(ix, slice)
+    ]
+    ranged = [
+        (d, ix, n)
+        for d, ix, n in zip(var.dimensions, index, var.shape, strict=True)
+        if isinstance(ix, slice) and slice_len(ix, n) < n
+    ]
     if not fixed and not ranged:
         return None
     line = Text("selection  ", style="dim")
@@ -220,16 +264,15 @@ def selection_text(group, var, index: list) -> Text | None:
 
 def preview(console: Console, var, count: int = 10) -> None:
     """Show the first few values of a non-numeric (string/char) variable."""
-    if var.ndim == 0:
-        values = np.atleast_1d(var[...])
-    else:
-        values = var[:min(count, var.shape[0])]
+    values = np.atleast_1d(var[...]) if var.ndim == 0 else var[: min(count, var.shape[0])]
     if isinstance(values, np.ndarray) and values.dtype.kind == "S" and values.ndim >= 2:
         values = netCDF4.chartostring(values)
     console.print(Text("first values", style="bold"))
     for i, v in enumerate(np.atleast_1d(values)):
         if isinstance(v, bytes):
             v = v.decode(errors="replace")
-        console.print(Text(f"  [{i}] ", style="dim") + Text(repr(v) if isinstance(v, str) else str(v)))
+        console.print(
+            Text(f"  [{i}] ", style="dim") + Text(repr(v) if isinstance(v, str) else str(v))
+        )
     if var.ndim and var.shape[0] > count:
         console.print(Text(f"  … {var.shape[0] - count} more", style="dim"))

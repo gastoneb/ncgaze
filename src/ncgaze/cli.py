@@ -49,36 +49,71 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("file", help="NetCDF file, Zarr store, or OPeNDAP URL")
     p.add_argument("variable", nargs="?", help="variable to inspect and plot (name or group/path)")
     p.add_argument("-g", "--group", help="group to summarize or look in (e.g. /forecast)")
-    p.add_argument("-s", "--stats", action="store_true",
-                   help="compute statistics for every variable (reads all data)")
+    p.add_argument(
+        "-s",
+        "--stats",
+        action="store_true",
+        help="compute statistics for every variable (reads all data)",
+    )
     p.add_argument("-a", "--all-attrs", action="store_true", help="show attribute values in full")
     p.add_argument("--json", action="store_true", help="print the summary as JSON")
     p.add_argument("-V", "--version", action="version", version=f"ncgaze {__version__}")
 
     v = p.add_argument_group("plotting (with a variable)")
-    v.add_argument("-P", "--plot-only", action="store_true",
-                   help="skip the variable details and show only the plot")
-    v.add_argument("-p", "--plot", default="auto", choices=["auto", "map", "line", "hist", "none"],
-                   help="what to draw (default: value / line / map by number of dimensions)")
-    v.add_argument("--isel", action="append", metavar="DIM=INDEX",
-                   help="select by index: time=0, time=-1, lat=10:20, lon=::2 (repeatable)")
-    v.add_argument("--sel", action="append", metavar="DIM=VALUE",
-                   help="select by coordinate value (nearest): lat=45.5, time=2001-07-01; "
-                        "ranges: lat=40..60, time=2001-01..2001-12 (repeatable)")
-    v.add_argument("--cmap", default="auto", choices=["auto", *CMAPS],
-                   help="colour map (auto: rdbu for data around zero, otherwise viridis)")
+    v.add_argument(
+        "-P",
+        "--plot-only",
+        action="store_true",
+        help="skip the variable details and show only the plot",
+    )
+    v.add_argument(
+        "-p",
+        "--plot",
+        default="auto",
+        choices=["auto", "map", "line", "hist", "none"],
+        help="what to draw (default: value / line / map by number of dimensions)",
+    )
+    v.add_argument(
+        "--isel",
+        action="append",
+        metavar="DIM=INDEX",
+        help="select by index: time=0, time=-1, lat=10:20, lon=::2 (repeatable)",
+    )
+    v.add_argument(
+        "--sel",
+        action="append",
+        metavar="DIM=VALUE",
+        help="select by coordinate value (nearest): lat=45.5, time=2001-07-01; "
+        "ranges: lat=40..60, time=2001-01..2001-12 (repeatable)",
+    )
+    v.add_argument(
+        "--cmap",
+        default="auto",
+        choices=["auto", *CMAPS],
+        help="colour map (auto: rdbu for data around zero, otherwise viridis)",
+    )
     v.add_argument("--vmin", type=float, help="lower end of the colour scale")
     v.add_argument("--vmax", type=float, help="upper end of the colour scale")
-    v.add_argument("--robust", action="store_true",
-                   help="scale colours to the 2nd–98th percentile, ignoring outliers")
+    v.add_argument(
+        "--robust",
+        action="store_true",
+        help="scale colours to the 2nd–98th percentile, ignoring outliers",
+    )
     v.add_argument("--bins", type=int, default=20, help="histogram bins (default 20)")
     v.add_argument("--width", type=int, help="plot width in characters (default: terminal)")
     v.add_argument("--height", type=int, help="plot height in rows (default: terminal)")
-    v.add_argument("--png", metavar="FILE",
-                   help="also save the plot as a PNG image (needs matplotlib: ncgaze[png])")
+    v.add_argument(
+        "--png",
+        metavar="FILE",
+        help="also save the plot as a PNG image (needs matplotlib: ncgaze[png])",
+    )
     v.add_argument("--ascii", action="store_true", help="plain ASCII plots, no colour or Unicode")
-    v.add_argument("--color", default="auto", choices=["auto", "always", "never"],
-                   help="colour output (default: auto)")
+    v.add_argument(
+        "--color",
+        default="auto",
+        choices=["auto", "always", "never"],
+        help="colour output (default: auto)",
+    )
     return p
 
 
@@ -86,6 +121,7 @@ def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     if argv and argv[0] == "mcp" and not os.path.exists("mcp"):
         from .mcpserver import main as mcp_main
+
         return mcp_main(argv[1:])
     args = build_parser().parse_args(argv)
     console = Console(
@@ -138,13 +174,22 @@ def run(args: argparse.Namespace, console: Console) -> int:
         if not args.plot_only:
             variable(console, info, note)
         opts = PlotOptions(
-            mode=args.plot, isel=parse_assignments(args.isel), sel=parse_assignments(args.sel),
-            cmap=args.cmap, vmin=args.vmin, vmax=args.vmax, robust=args.robust,
-            ascii=args.ascii, width=args.width, height=args.height, bins=args.bins,
+            mode=args.plot,
+            isel=parse_assignments(args.isel),
+            sel=parse_assignments(args.sel),
+            cmap=args.cmap,
+            vmin=args.vmin,
+            vmax=args.vmax,
+            robust=args.robust,
+            ascii=args.ascii,
+            width=args.width,
+            height=args.height,
+            bins=args.bins,
         )
         show(console, group, var, opts)
         if args.png:
             from .figure import render
+
             png, _ = render(group, var, opts)
             with open(args.png, "wb") as f:
                 f.write(png)

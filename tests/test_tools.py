@@ -49,7 +49,7 @@ def test_stats_matches_numpy_and_locates_max(box, ds):
     assert r["valid"] == np.isfinite(ref).sum() and r["missing"] == 240
     assert r["max"] == pytest.approx(np.nanmax(ref), rel=1e-5)
     assert r["mean"] == pytest.approx(np.nanmean(ref), rel=1e-5)
-    t, y, x = np.unravel_index(np.nanargmax(ref), ref.shape)
+    t, y, _ = np.unravel_index(np.nanargmax(ref), ref.shape)
     assert r["max_at"]["lat"].startswith(f"{ds['lat'][y]:g} degrees_north (index {y})")
     assert f"(index {t})" in r["max_at"]["time"]
 
@@ -72,14 +72,18 @@ def test_reduce_domain_mean_series(box, ds):
 
 
 def test_reduce_rejects_big_results_and_bad_dims(box):
-    assert "cannot reduce over depth" in error(box.call("reduce", {"variable": "tas", "over": ["depth"]}))
+    assert "cannot reduce over depth" in error(
+        box.call("reduce", {"variable": "tas", "over": ["depth"]})
+    )
     assert "limit 500" in error(box.call("reduce", {"variable": "tas", "over": ["time"]}))
 
 
 def test_top_values_use_auxiliary_labels(box, ds):
     r = ok(box.call("top_values", {"variable": "flow", "n": 3}))
     flow = ds["flow"][:].astype(float)
-    assert [v["value"] for v in r["largest"]] == pytest.approx(sorted(flow.ravel())[::-1][:3], rel=1e-5)
+    assert [v["value"] for v in r["largest"]] == pytest.approx(
+        sorted(flow.ravel())[::-1][:3], rel=1e-5
+    )
     station = int(np.unravel_index(flow.argmax(), flow.shape)[1])
     assert f"station_name={ds['station_name'][station]}" in r["largest"][0]["at"]["station"]
 
@@ -90,7 +94,9 @@ def test_errors_come_back_as_data(box):
     assert "bad arguments" in error(box.call("stats", {"varible": "tas"}))
     assert "unknown tool" in error(box.call("delete_file", {}))
     assert "unknown tool" in error(box.call("_variable", {"variable": "tas"}))
-    assert "no values in range" in error(box.call("stats", {"variable": "tas", "sel": "lat=95..99"}))
+    assert "no values in range" in error(
+        box.call("stats", {"variable": "tas", "sel": "lat=95..99"})
+    )
 
 
 def test_overview_and_describe(box):
@@ -106,11 +112,12 @@ def test_plot_returns_a_png_and_ascii(box, tmp_path):
     out = tmp_path / "tas.png"
     r = box.call("plot", {"variable": "tas", "isel": "time=0", "output": str(out)})
     assert not r.is_error and r.image.startswith(PNG) and out.read_bytes() == r.image
-    assert f"PNG saved to {out}" in r.text and "\x1b[" not in r.text
+    assert f"PNG saved to {out.resolve()}" in r.text and "\x1b[" not in r.text
     r = box.call("plot", {"variable": "tas", "isel": "time=0", "output": str(out), "ascii": False})
     assert "PNG saved" in r.text and "|" not in r.text  # no ASCII plot
-    assert "must be a .png" in error(box.call("plot", {"variable": "tas",
-                                                        "output": str(tmp_path / "x.txt")}))
+    assert "must be a .png" in error(
+        box.call("plot", {"variable": "tas", "output": str(tmp_path / "x.txt")})
+    )
 
 
 def test_plot_default_location(box, tmp_path, monkeypatch):

@@ -13,8 +13,11 @@ from rich.text import Text
 from .coords import fmt_num
 
 HEADLINE_ATTRS = ("title", "summary", "institution", "source", "Conventions")
-KIND_LABEL = {"data": "data variable", "aux": "auxiliary (CF coordinates/bounds/grid mapping)",
-              "coord": "coordinate variable"}
+KIND_LABEL = {
+    "data": "data variable",
+    "aux": "auxiliary (CF coordinates/bounds/grid mapping)",
+    "coord": "coordinate variable",
+}
 
 
 def human_bytes(n: float | None) -> str:
@@ -65,6 +68,7 @@ def _count(g: dict) -> tuple[int, int]:
 
 # --- file overview -------------------------------------------------------------
 
+
 def overview(console: Console, info: dict, full_attrs: bool) -> None:
     root = info["root"]
     nvars, ngroups = _count(root)
@@ -85,7 +89,7 @@ def overview(console: Console, info: dict, full_attrs: bool) -> None:
     for key in HEADLINE_ATTRS:
         if key in root["attributes"]:
             grid.add_row(key, Text(" ".join(fmt_attr(root["attributes"][key]).split())))
-    title = Text(os.path.basename(info["file"].rstrip("/")) or info["file"], style="bold")
+    title = Text(os.path.basename(info["file"].rstrip("/" + os.sep)) or info["file"], style="bold")
     console.print(Panel(grid, title=title, title_align="left", expand=False, border_style="blue"))
     _group(console, root, full_attrs, is_root=True)
 
@@ -112,8 +116,14 @@ def _group(console: Console, g: dict, full_attrs: bool, is_root: bool) -> None:
 
 
 def _dims_table(dims: list[dict], by_name: dict) -> Table:
-    t = Table(title="Dimensions", title_justify="left", title_style="bold",
-              box=box.SIMPLE_HEAD, header_style="dim", pad_edge=False)
+    t = Table(
+        title="Dimensions",
+        title_justify="left",
+        title_style="bold",
+        box=box.SIMPLE_HEAD,
+        header_style="dim",
+        pad_edge=False,
+    )
     t.add_column("name", style="bold yellow", no_wrap=True)
     t.add_column("size", justify="right", no_wrap=True)
     t.add_column("coordinate range", no_wrap=True)
@@ -137,7 +147,9 @@ def _dims_table(dims: list[dict], by_name: dict) -> Table:
                 step += ", descending"
             t.add_row(d["name"], size, rng, Text(step))
         elif d.get("labels"):
-            names = ", ".join(d["labels"]["first"]) + (" …" if d["size"] > len(d["labels"]["first"]) else "")
+            names = ", ".join(d["labels"]["first"]) + (
+                " …" if d["size"] > len(d["labels"]["first"]) else ""
+            )
             rng = Text(names)
             rng.append(f" ({d['labels']['variable']})", style="dim")
             t.add_row(d["name"], size, rng, "")
@@ -149,8 +161,14 @@ def _dims_table(dims: list[dict], by_name: dict) -> Table:
 
 
 def _vars_table(variables: list[dict]) -> Table:
-    t = Table(title="Variables", title_justify="left", title_style="bold",
-              box=box.SIMPLE_HEAD, header_style="dim", pad_edge=False)
+    t = Table(
+        title="Variables",
+        title_justify="left",
+        title_style="bold",
+        box=box.SIMPLE_HEAD,
+        header_style="dim",
+        pad_edge=False,
+    )
     t.add_column("name / description", overflow="fold", min_width=16)
     t.add_column("dimensions", overflow="fold")
     t.add_column("shape", justify="right", no_wrap=True)
@@ -163,7 +181,9 @@ def _vars_table(variables: list[dict]) -> Table:
         if _description(v):
             name.append("\n" + _description(v), style="dim")
         dims = Text(", ".join(v["dimensions"]) if v["dimensions"] else "–")
-        t.add_row(name, dims, _shape(v), Text(v["dtype"]), Text(str(v["attributes"].get("units", ""))))
+        t.add_row(
+            name, dims, _shape(v), Text(v["dtype"]), Text(str(v["attributes"].get("units", "")))
+        )
     return t
 
 
@@ -175,8 +195,14 @@ def _clean(x, scale: float) -> str:
 
 
 def _stats_table(variables: list[dict]) -> Table:
-    t = Table(title="Statistics", title_justify="left", title_style="bold",
-              box=box.SIMPLE_HEAD, header_style="dim", pad_edge=False)
+    t = Table(
+        title="Statistics",
+        title_justify="left",
+        title_style="bold",
+        box=box.SIMPLE_HEAD,
+        header_style="dim",
+        pad_edge=False,
+    )
     t.add_column("name", style="cyan", no_wrap=True)
     for col in ("min", "max", "mean", "std", "missing"):
         t.add_column(col, justify="right", no_wrap=True)
@@ -187,15 +213,24 @@ def _stats_table(variables: list[dict]) -> Table:
             continue
         units = Text(str(v["attributes"].get("units", "")))
         if "error" in s:
-            t.add_row(v["name"], Text(f"could not read: {s['error']}", style="red"), "", "", "", "", units)
+            t.add_row(
+                v["name"], Text(f"could not read: {s['error']}", style="red"), "", "", "", "", units
+            )
             continue
         if not s["valid"]:
             t.add_row(v["name"], "–", "–", "–", "–", Text("all", style="yellow"), units)
             continue
         scale = max(abs(s["min"]), abs(s["max"]))
         missing = Text(_missing(s), style="yellow" if s["missing"] else "")
-        t.add_row(v["name"], _clean(s["min"], scale), _clean(s["max"], scale),
-                  _clean(s["mean"], scale), _clean(s["std"], scale), missing, units)
+        t.add_row(
+            v["name"],
+            _clean(s["min"], scale),
+            _clean(s["max"], scale),
+            _clean(s["mean"], scale),
+            _clean(s["std"], scale),
+            missing,
+            units,
+        )
     return t
 
 
@@ -225,6 +260,7 @@ def attributes(console: Console, attrs: dict, label: str, full: bool) -> None:
 
 # --- single variable -------------------------------------------------------------
 
+
 def variable(console: Console, v: dict, note: str | None = None) -> None:
     grid = Table.grid(padding=(0, 2))
     grid.add_column(style="dim", no_wrap=True)
@@ -233,7 +269,7 @@ def variable(console: Console, v: dict, note: str | None = None) -> None:
     grid.add_row("type", Text(v["dtype"], style="magenta"))
     if v["dimensions"]:
         dims = Text()
-        for i, (d, n) in enumerate(zip(v["dimensions"], v["shape"])):
+        for i, (d, n) in enumerate(zip(v["dimensions"], v["shape"], strict=True)):
             if i:
                 dims.append(", ")
             dims.append(d, style="yellow")
@@ -290,5 +326,12 @@ def variable(console: Console, v: dict, note: str | None = None) -> None:
         for key, value in v["attributes"].items():
             attrs.add_row(key, Text(fmt_attr(value)))
         grid.add_row("attributes", attrs)
-    console.print(Panel(grid, title=Text(v["path"], style="bold cyan"), title_align="left",
-                        expand=False, border_style="blue"))
+    console.print(
+        Panel(
+            grid,
+            title=Text(v["path"], style="bold cyan"),
+            title_align="left",
+            expand=False,
+            border_style="blue",
+        )
+    )

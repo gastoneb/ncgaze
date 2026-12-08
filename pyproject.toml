@@ -18,7 +18,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-test = ["pytest"]
+test = ["pytest", "xarray"]  # xarray writes the Zarr stores the tests read
 zarr = ["zarr>=2.18"]
 png = ["matplotlib>=3.8"]               # --png and image plots
 mcp = ["mcp>=2.3", "matplotlib>=3.8"]  # ncgaze mcp: tools for Claude Code, Copilot and other MCP clients
@@ -29,13 +29,26 @@ ncgaze = "ncgaze.cli:main"
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.ruff]
+line-length = 100
+extend-exclude = ["docs/demo"]
+
+[tool.ruff.lint]
+select = ["E", "W", "F", "I", "B", "UP", "SIM", "RUF"]
+# The plots and summaries print box-drawing, braille, arrows and Greek letters on purpose.
+ignore = ["RUF001", "RUF002", "RUF003"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["ncgaze"]
+known-local-folder = ["sample"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["tests"]
 
 [tool.pixi.workspace]
 channels = ["conda-forge"]
-platforms = ["linux-64"]
+platforms = ["linux-64", "linux-aarch64", "osx-64", "osx-arm64", "win-64"]
 
 # Native libraries (libnetcdf, HDF5) come from conda-forge rather than PyPI wheels.
 [tool.pixi.dependencies]
@@ -54,6 +67,7 @@ default = { solve-group = "default" }
 test = { features = ["test", "mcp", "png"], solve-group = "default" }
 mcp = { features = ["mcp", "png"], solve-group = "default" }
 docs = { features = ["docs", "mcp", "png", "test"], solve-group = "default" }
+lint = { features = ["lint"], no-default-feature = true }
 
 [tool.pixi.feature.test.tasks]
 test = { cmd = "pytest", description = "run the test suite" }
@@ -75,3 +89,10 @@ mcp = ">=2.3,<3"
 
 [tool.pixi.feature.png.dependencies]
 matplotlib-base = ">=3.8"
+
+[tool.pixi.feature.lint.dependencies]
+ruff = ">=0.14"
+
+[tool.pixi.feature.lint.tasks]
+lint = { cmd = "ruff check && ruff format --check", description = "lint and check formatting" }
+format = { cmd = "ruff format && ruff check --fix", description = "format and apply safe lint fixes" }
