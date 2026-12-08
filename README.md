@@ -34,8 +34,8 @@ means writing code.
   and braille. They work over SSH and fall back to ASCII when output is piped.
 - **Select by meaning, not index.** `--sel time=2023-07-15`, `--sel lat=20..75`,
   `--sel station="Cedar Creek"`.
-- **NetCDF and Zarr alike.** Local Zarr v2 and v3 stores open the same way, with fill values,
-  scale and offset applied.
+- **NetCDF and Zarr alike.** Zarr v2 and v3 stores open the same way, with fill values,
+  scale and offset applied, from a local directory or from `s3://`, `gs://` and `https://`.
 - **Your coding agent can see your data.** With `ncgaze mcp`, Claude Code, GitHub Copilot
   and other MCP clients open NetCDF and Zarr files, compute exact statistics and look at real
   plots, without writing analysis code. Change a model, rerun it, and have the agent check
@@ -60,9 +60,10 @@ uv tool install ncgaze       # or: pipx install ncgaze, or: pip install ncgaze
 
 No compiler or system NetCDF library is needed: the netCDF4 wheels include them. ncgaze
 runs on Linux, macOS and Windows with Python 3.10 or newer. Optional extras add Zarr
-stores (`zarr`), the MCP server (`mcp`) and PNG output (`png`): for example
-`uv tool install 'ncgaze[zarr,mcp]'`, or `uvx --from 'ncgaze[zarr]' ncgaze store.zarr`.
-(Zarr support on Python 3.15 waits on wheels from numcodecs, a zarr dependency.)
+stores (`zarr`), Zarr stores in the cloud (`remote`, Python 3.11 or newer), the MCP server
+(`mcp`) and PNG output (`png`): for example `uv tool install 'ncgaze[zarr,mcp]'`, or
+`uvx --from 'ncgaze[zarr]' ncgaze store.zarr`. (Zarr support on Python 3.15 waits on wheels
+from numcodecs, a zarr dependency.)
 
 ## Quick start
 
@@ -71,6 +72,7 @@ ncgaze data.nc                      # overview: dimensions, coordinates, variabl
 ncgaze data.nc -s                   # ... plus min / max / mean / std / % missing per variable
 ncgaze data.nc tas                  # one variable in detail, plus a colour map
 ncgaze store.zarr                   # Zarr v2 and v3 stores work the same way
+ncgaze s3://bucket/store.zarr       # ... also in the cloud (s3://, gs://, https://)
 ncgaze data.nc --json               # the overview as JSON, for scripts
 ncgaze mcp                          # tools for Claude Code, Copilot, ... (optional)
 ```
@@ -126,9 +128,38 @@ Very large selections are plotted from a strided read; the plot title says so.
 Local Zarr v2 and v3 stores open through a small adapter over `zarr-python`. Dimensions
 come from xarray's conventions (`_ARRAY_DIMENSIONS` in v2, `dimension_names` in v3), and
 masking and unpacking follow netCDF4-python. Without dimension names, arrays get
-`<name>_dim_<i>`. Remote stores (`s3://`, `https://`) are not supported yet.
+`<name>_dim_<i>`.
 
 ![zarr](docs/media/zarr.gif)
+
+With the `remote` extra, ncgaze reads public Zarr stores in the cloud, read-only and
+anonymously:
+
+```
+ncgaze gs://gcp-public-data-arco-era5/ar/full_37-1h-0p25deg-chunk-1.zarr-v3   # ERA5
+ncgaze s3://noaa-nwm-retrospective-2-1-zarr-pds/chrtout.zarr                  # US rivers
+ncgaze https://example.org/data/store.zarr
+```
+
+`s3://` goes through s3fs, `https://` through fsspec and aiohttp, and `gs://` through
+Google's public HTTPS endpoint, so no Google libraries are needed. An `https://` URL is read
+as Zarr when its path contains `.zarr`, and as OPeNDAP otherwise. Without directory listings
+(as on `gs://`), a store needs consolidated metadata; public stores have it. Remote stores
+need zarr-python 3, which needs Python 3.11 or newer.
+
+The overview reads only metadata and coordinates: ERA5's 277 variables and 1.3 million
+hourly time steps take about a second. Data comes over the network, so ncgaze is careful
+with it. Statistics are computed automatically only for variables under 2 million values,
+`-s` won't download more than 100 million, and a read that would fetch more than 500 MB of
+chunks (uncompressed) stops with an error. That catches, for example, a time series at one
+point of a store chunked by time step, which needs every chunk in the store.
+
+**OPeNDAP.** An OPeNDAP URL, such as a THREDDS `dodsC` link or `dap4://...`, opens through
+netCDF4: the PyPI wheels and the conda-forge build both include DAP2 and DAP4. The same
+limits on statistics apply. Some servers cut off large responses, and libnetcdf then prints
+`DAP DATADDS packet is apparently too short` and returns wrong values without an error
+(NOAA PSL's THREDDS does this above about 10 MB per read). If you see that message, select
+less data.
 
 ## Claude Code, Copilot and other MCP clients: `ncgaze mcp`
 
@@ -218,7 +249,8 @@ pixi run -e mcp ncgaze mcp            # the MCP server (adds mcp and matplotlib)
 pixi run -e docs demos                # re-record the GIFs (VHS); demos map to record one tape
 ```
 
-Or with pip: `pip install -e '.[test,zarr,mcp]'`, then `pytest`.
+Or with pip: `pip install -e '.[test,zarr,mcp,remote]'`, then `pytest`. The tests read Zarr
+over HTTP from a local server; `pytest -m network` also tries real public stores.
 
 CI runs the lint, the pixi environment, a plain pip install at Python 3.10 and 3.14 on Linux,
 macOS and Windows, and a package build. To release, bump `__version__` in
