@@ -1,6 +1,11 @@
 """Zarr stores must give the same answers as the NetCDF file they were written from."""
 
+import functools
 import json
+import sys
+import threading
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 import netCDF4
 import numpy as np
@@ -122,3 +127,45 @@ def test_plain_store(files, capsys):
 def test_missing_store(files, capsys):
     code, _, _ = run(capsys, files["v2"].replace("v2", "nope"))
     assert code == 2
+
+
+# --- URLs ----------------------------------------------------------------------------------
+
+
+class QuietHandler(SimpleHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+
+@pytest.fixture(scope="module")
+def served(files):
+    """The test files over HTTP on localhost."""
+    handler = functools.partial(QuietHandler, directory=str(Path(files["v2"]).parent))
+    server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{server.server_port}"
+    server.shutdown()
+    server.server_close()
+
+
+@pytest.mark.parametrize(
+    "path, expected",
+    [
+        ("s3://bucket/store", True),
+        ("gs://bucket/era5.zarr-v3", True),
+        ("https://host/data/store.zarr/", True),
+        ("https://host/thredds/dodsC/sst.nc", False),
+        ("dap4://host/thredds/dap4/sst.nc", False),
+    ],
+)
+def test_urls_are_classified_without_touching_disk(path, expected):
+    assert is_zarr(path) == expected
+
+
+def test_bad_opendap_url_is_reported_quietly(served, capfd):
+    """libnetcdf's parser errors about the HTML 404 page stay out of the output."""
+    code = main([f"{served}/sample.nc.missing"])
+    out, err = capfd.readouterr()
+    assert code == 2 and "cannot open" in err and "OPeNDAP" in err
+    if sys.platform != "win32":  # whether a DLL's stderr follows fd 2 depends on its C runtime
+        assert "<" not in out + err

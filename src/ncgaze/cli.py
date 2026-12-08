@@ -35,6 +35,7 @@ examples:
   ncgaze data.nc tas --isel time=0 --png tas.png    also save the plot as an image
   ncgaze data.nc flow --sel station="Cedar Creek" -P   by station name, plot only
   ncgaze data.nc --json | jq .          machine-readable summary
+  ncgaze https://server/thredds/dodsC/path/file.nc tas    OPeNDAP
   ncgaze mcp                            tools for Claude Code, Copilot and other MCP clients
 """
 

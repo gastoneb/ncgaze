@@ -15,6 +15,8 @@ import base64
 import contextlib
 import math
 import os
+import re
+import sys
 
 import numpy as np
 
@@ -31,7 +33,17 @@ INTERNAL_ATTRS = {
 }
 
 
+def is_url(path: str) -> bool:
+    return re.match(r"[a-zA-Z][a-zA-Z0-9+.-]*://", str(path)) is not None
+
+
 def is_zarr(path: str) -> bool:
+    if is_url(path):
+        # Object stores (s3://, gs://) hold only Zarr for ncgaze. Over http(s) the path must
+        # say .zarr; anything else (THREDDS dodsC, dap4://) goes to netCDF4 as OPeNDAP.
+        scheme, _, rest = path.partition("://")
+        netcdf = scheme.lower() in ("http", "https", "dap2", "dap4", "file")
+        return not netcdf or ".zarr" in rest.split("?")[0].lower()
     p = path.rstrip("/" + os.sep)
     if p.endswith(".zarr"):
         return True
@@ -264,4 +276,44 @@ def open_dataset(path: str):
         return open_zarr(path)
     import netCDF4
 
-    return netCDF4.Dataset(path, "r")
+    if not is_url(path):
+        return netCDF4.Dataset(path, "r")
+    # libnetcdf prints curl and DAP parser messages (sometimes a whole HTML error page) to
+    # stderr; keep them out of the way and report the useful line in the error instead.
+    with _captured_stderr() as captured:
+        try:
+            return netCDF4.Dataset(path, "r")
+        except OSError as e:
+            detail = next((ln for ln in captured() if "curl error:" in ln), None)
+            reason = e.strerror or str(e)
+            if detail:
+                reason += f" ({detail.split('curl error:', 1)[1].strip()})"
+            raise NcGazeError(
+                f"cannot open {path} as OPeNDAP: {reason} "
+                "(Zarr URLs start with s3:// or gs://, or contain .zarr)"
+            ) from None
+
+
+@contextlib.contextmanager
+def _captured_stderr():
+    """Redirect file descriptor 2 (where C libraries write) to a temporary file."""
+    import tempfile
+
+    try:
+        sys.stderr.flush()
+        saved = os.dup(2)
+    except (OSError, ValueError):  # no real stderr, e.g. under some embedders
+        yield list
+        return
+    with tempfile.TemporaryFile(mode="w+b") as tmp:
+        os.dup2(tmp.fileno(), 2)
+
+        def lines() -> list[str]:
+            tmp.seek(0)
+            return tmp.read().decode(errors="replace").splitlines()
+
+        try:
+            yield lines
+        finally:
+            os.dup2(saved, 2)
+            os.close(saved)
