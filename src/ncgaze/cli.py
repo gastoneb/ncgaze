@@ -136,10 +136,15 @@ def main(argv: list[str] | None = None) -> int:
         err.print(Text("error: ", style="bold red") + Text(str(e)))
         return 2
     except (FileNotFoundError, PermissionError) as e:
-        err.print(Text("error: ", style="bold red") + Text(f"{e.strerror}: {args.file}"))
+        err.print(
+            Text("error: ", style="bold red") + Text(f"{e.strerror}: {args.file}"), soft_wrap=True
+        )
         return 2
     except OSError as e:
-        err.print(Text("error: ", style="bold red") + Text(f"cannot open {args.file}: {e}"))
+        err.print(
+            Text("error: ", style="bold red") + Text(f"cannot open {args.file}: {e}"),
+            soft_wrap=True,
+        )
         return 2
     except KeyboardInterrupt:
         return 130
@@ -193,7 +198,9 @@ def run(args: argparse.Namespace, console: Console) -> int:
             png, _ = render(group, var, opts)
             with open(args.png, "wb") as f:
                 f.write(png)
-            console.print(Text(f"saved {args.png}", style="dim"))
+            console.print(
+                Text(f"saved {args.png}", style="dim"), soft_wrap=True
+            )  # keep paths whole
         return 0
 
 

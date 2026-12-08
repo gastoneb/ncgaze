@@ -44,7 +44,8 @@ def test_render_refuses_a_single_value(sample):
         render(*find_variable(ds, None, "tas"), PlotOptions(isel=pa(["time=0,lat=0,lon=0"])))
 
 
-def test_cli_png(sample, tmp_path, capsys):
+def test_cli_png(sample, tmp_path, capsys, monkeypatch):
+    monkeypatch.setenv("COLUMNS", "40")  # the saved path must not wrap, however long it is
     out = tmp_path / "map.png"
     assert main([sample, "tas", "--isel", "time=0", "-P", "--png", str(out)]) == 0
     assert out.read_bytes().startswith(PNG) and f"saved {out}" in capsys.readouterr().out
