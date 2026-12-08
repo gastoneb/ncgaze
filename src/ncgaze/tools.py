@@ -241,10 +241,18 @@ class Toolbox:
         return Result(text)
 
     def tool_overview(self) -> dict:
-        """Compact description of the whole file; attributes dropped if it gets too long."""
+        """Compact description of the whole file, shortened in steps if it gets too long:
+        without attributes, then with briefer variables, then listing only the first ones."""
         info = describe_file(self.path, self.ds, self.ds, stats=False)
 
-        def group(g: dict, attrs: bool) -> dict:
+        def variable(v: dict, brief: bool) -> dict:
+            keys = ("units", "long_name") if brief else ("units", "long_name", "standard_name")
+            out = {"path": v["path"], "dims": v["dimensions"]}
+            if not brief:
+                out.update(kind=v["kind"], shape=v["shape"], dtype=v["dtype"])
+            return out | {k: v["attributes"][k] for k in keys if k in v["attributes"]}
+
+        def group(g: dict, level: int) -> dict:
             by_name = {v["name"]: v for v in g["variables"]}
             out = {
                 "path": g["path"],
@@ -262,36 +270,30 @@ class Toolbox:
                     }
                     for d in g["dimensions"]
                 ],
-                "variables": [
-                    {
-                        "path": v["path"],
-                        "kind": v["kind"],
-                        "dims": v["dimensions"],
-                        "shape": v["shape"],
-                        "dtype": v["dtype"],
-                        **{
-                            k: v["attributes"][k]
-                            for k in ("units", "long_name", "standard_name")
-                            if k in v["attributes"]
-                        },
-                    }
-                    for v in g["variables"]
-                ],
-                "groups": [group(sub, attrs) for sub in g["groups"]],
+                "variables": [variable(v, False) for v in g["variables"]],
+                "groups": [group(sub, level) for sub in g["groups"]],
             }
-            if attrs and g["attributes"]:
+            if level >= 2:  # data variables briefly, the others by name only
+                data = [v for v in g["variables"] if v["kind"] == "data"]
+                out["variables"] = [variable(v, True) for v in data]
+                out["other_variables"] = [v["path"] for v in g["variables"] if v["kind"] != "data"]
+            if level >= 3 and len(out["variables"]) > 30:
+                out["variables_omitted"] = len(out["variables"]) - 30
+                out["variables"] = out["variables"][:30]
+                out["other_variables"] = out["other_variables"][:30]
+            if level == 0 and g["attributes"]:
                 out["attributes"] = {
                     k: str(val)[:200] for k, val in list(g["attributes"].items())[:20]
                 }
             return out
 
-        compact = {
-            "file": info["file"],
-            "format": info["format"],
-            "root": group(info["root"], True),
-        }
-        if len(json.dumps(compact)) > MAX_OVERVIEW_CHARS:
-            compact["root"] = group(info["root"], False)
+        compact = {"file": info["file"], "format": info["format"]}
+        for level in range(4):
+            compact["root"] = group(info["root"], level)
+            if len(json.dumps(compact)) <= MAX_OVERVIEW_CHARS:
+                break
+        if level >= 2:
+            compact["note"] = "shortened; use describe_variable for any variable's details"
         return compact
 
     # --- helpers --------------------------------------------------------------------

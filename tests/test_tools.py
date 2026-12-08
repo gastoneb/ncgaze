@@ -154,3 +154,14 @@ def test_curvilinear_locations_and_plot(tmp_path):
         pytest.importorskip("matplotlib")
         r = box.call("plot", {"variable": "temp", "output": str(tmp_path / "t.png")})
         assert "2-D coordinates: lat 40 … 43.4 degree_north" in r.text
+
+
+def test_overview_of_a_file_with_many_variables(tmp_path):
+    path = tmp_path / "many.nc"
+    with netCDF4.Dataset(path, "w") as d:  # like an ICON grid file: 69 variables
+        d.createDimension("cell", 3)
+        for i in range(120):
+            v = d.createVariable(f"variable_with_a_long_name_{i}", "f8", ("cell",))
+            v.long_name, v.units = f"a fairly long description of quantity number {i}", "m"
+        r = ok(Toolbox(d, str(path)).call("overview", {}))
+    assert r["root"]["variables_omitted"] == 90 and "describe_variable" in r["note"]
