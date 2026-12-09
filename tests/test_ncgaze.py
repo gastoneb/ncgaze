@@ -13,7 +13,7 @@ from ncgaze.cli import main
 from ncgaze.selection import parse_assignments, parse_isel, read
 from ncgaze.stats import blocks, compute_stats
 
-from sample import make_curvilinear, make_mesh, make_sample
+from sample import make_curvilinear, make_mesh, make_points, make_sample
 
 
 @pytest.fixture(scope="session")
@@ -302,8 +302,8 @@ def test_narrow_stats_table_keeps_whole_numbers(tmp_path, capsys, monkeypatch):
 
 
 def test_hints_for_mesh_maps_and_2d_coordinates(tmp_path, capsys):
-    code, _, err = run(capsys, make_mesh(str(tmp_path / "mesh.nc")), "node_x", "--plot", "map")
-    assert code == 2 and "node has latitude/longitude in node_y, node_x: it is a mesh" in err
+    code, _, err = run(capsys, make_mesh(str(tmp_path / "mesh.nc")), "depth", "--plot", "map")
+    assert code == 2 and "or one with x/y or latitude/longitude coordinates" in err
     path = make_curvilinear(str(tmp_path / "curvi.nc"))
     code, _, err = run(capsys, path, "temp", "--sel", "lat=41")
     assert code == 2 and "lat is a coordinate along y, x, select by index along those" in err
@@ -361,3 +361,76 @@ def test_a_bare_year_selects_that_year(sample, capsys):
     assert code == 0 and "time = " not in out  # the whole year, every step kept
     code, _, err = run(capsys, sample, "tas", "--sel", "time=2001..2002")
     assert code == 2 and "no values in range" in err
+
+
+def test_ordinals():
+    from ncgaze.coords import ordinal
+
+    assert [ordinal(n) for n in (1, 2, 3, 4, 11, 12, 13, 21, 31, 102, 111)] == [
+        "1st",
+        "2nd",
+        "3rd",
+        "4th",
+        "11th",
+        "12th",
+        "13th",
+        "21st",
+        "31st",
+        "102nd",
+        "111th",
+    ]
+
+
+def test_mesh_nodes_are_drawn_as_a_map(tmp_path, capsys):
+    path = make_points(str(tmp_path / "nodes.nc"))
+    code, out, _ = run(capsys, path, "head", "-P", "--ascii", "--width", "70", "--height", "12")
+    assert code == 0 and "map of 3,000 node points  y: y [m]  x: x [m]" in out
+    assert "time chosen automatically" in out
+    assert max(len(line) for line in out.splitlines() if "|" in line) <= 70
+    # The field rises to the east: the right half of the map is darker in the ramp.
+    rows = [line.split("|", 1)[1] for line in out.splitlines() if "|" in line]
+    ramp = " .:-=+*#%@"
+    half = len(rows[0]) // 2
+    left = [ramp.find(ch) for r in rows for ch in r[:half] if ch != " "]
+    right = [ramp.find(ch) for r in rows for ch in r[half:] if ch != " "]
+    assert np.mean(right) > np.mean(left)
+    # One node is a time series.
+    code, out, _ = run(capsys, path, "head", "--isel", "node=5", "-P", "--ascii")
+    assert code == 0 and "along time" in out
+    # A few points (stations, say) are a line plot unless a map is asked for.
+    few = make_points(str(tmp_path / "few.nc"), n=50)
+    code, out, _ = run(capsys, few, "head", "--isel", "time=0", "-P", "--ascii")
+    assert code == 0 and "along node" in out
+    code, out, _ = run(capsys, few, "head", "--isel", "time=0", "-P", "--plot", "map")
+    assert code == 0 and "map of 50 node points" in out
+
+
+def test_reads_across_the_chunking_get_a_note(tmp_path, capsys, monkeypatch):
+    path = str(tmp_path / "series.nc")
+    with netCDF4.Dataset(path, "w") as d:  # chunked for time series at a point
+        d.createDimension("time", 200)
+        d.createDimension("node", 1000)
+        v = d.createVariable("h", "f4", ("time", "node"), chunksizes=(200, 10))
+        v[:] = 1.0
+    monkeypatch.setattr(selection, "SLOW_READ_BYTES", 100_000)
+    code, _, err = run(capsys, path, "h", "--isel", "time=0", "-P", "--ascii")
+    assert code == 0 and "note: this reads 100 chunks (800.0 kB uncompressed) to get 4.0 kB" in err
+    assert "chunks of 200 time × 10 node" in err
+    code, _, err = run(capsys, path, "h", "--isel", "node=3", "-P", "--ascii")
+    assert code == 0 and "note" not in err
+    from ncgaze.tools import Toolbox
+
+    with netCDF4.Dataset(path) as ds:
+        r = Toolbox(ds, path).call("stats", {"variable": "h", "isel": "time=0"})
+    assert json.loads(r.text)["note"].startswith("this reads 100 chunks")
+    assert not selection.LISTENERS  # nothing left behind
+
+
+def test_statistics_on_big_variables_say_so(sample, capsys, monkeypatch):
+    # Without a terminal there is no spinner, so a long -s run says what it is reading.
+    from ncgaze import cli
+
+    monkeypatch.setattr(cli, "BIG_STATS_BYTES", 1000)
+    code, _, err = run(capsys, sample, "-s")
+    assert code == 0 and "note: computing statistics for tas reads" in err
+    assert not stats.PROGRESS

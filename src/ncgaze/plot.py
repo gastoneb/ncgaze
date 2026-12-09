@@ -130,8 +130,13 @@ def heatmap(
     ylabels: list[str] | None = None,
     xlabels: list[str] | None = None,
     units: str = "",
+    exact: bool = False,
 ) -> list[Text]:
-    """A colour map of a 2-D array (row 0 at the top)."""
+    """A colour map of a 2-D array (row 0 at the top).
+
+    With exact=True the array is drawn as is, one value per pixel (half a character cell, or
+    a whole one with ascii), rather than resampled to fit.
+    """
     ny, nx = data.shape
     ylabels = ylabels or [str(i) for i in range(ny)]
     xlabels = xlabels or [str(i) for i in range(nx)]
@@ -139,14 +144,19 @@ def heatmap(
     lw = max(len(s) for s in ylab.values())
     max_w = max(8, max_width - lw - 2)
 
-    if ascii:
+    if exact:
+        h, w = ny + (0 if ascii else ny % 2), nx
+        if h > ny:
+            data = np.vstack([data, np.full((1, nx), np.nan)])
+        nrows = h if ascii else h // 2
+    elif ascii:
         w, h = fit(ny, nx, max_w, max_rows, 2.0)
         nrows = h
     else:
         w, h = fit(ny, nx, max_w, max_rows * 2, 1.0)
         h += h % 2
         nrows = h // 2
-    img = quantize(resample(data, h, w), vmin, vmax, LEVELS)
+    img = quantize(data if exact else resample(data, h, w), vmin, vmax, LEVELS)
 
     lines = _gutter(
         {0: ylab["top"], nrows // 2: ylab["mid"], nrows - 1: ylab["bot"]}, nrows, lw, ascii

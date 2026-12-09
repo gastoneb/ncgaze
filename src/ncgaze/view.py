@@ -19,11 +19,17 @@ from .coords import (
     geo_kind,
     is_numeric,
     label_variable,
+    ordinal,
+    point_coords,
 )
 from .plot import heatmap, histogram, lineplot
 from .selection import build_index, read, read_subset, slice_len
 
 LIMITS = {"map": 4_000_000, "line": 2_000_000, "hist": 10_000_000, "value": 1}
+# A dimension with at least this many points placed by 1-D x/y or latitude/longitude
+# coordinates (mesh nodes or cells) is drawn as a map of those points. Fewer, such as a set of
+# stations, stay a line or a map against the other dimensions unless asked for with --plot map.
+MESH_POINTS = 1000
 
 
 @dataclass
@@ -53,6 +59,7 @@ class Plan:
     stride: int  # >1 when the read was thinned to fit the size limit
     units: str
     geo: list = field(default_factory=list)  # maps: [(2-D lat/lon variable, values as data)]
+    points: tuple | None = None  # maps of points: (y var, x var, geographic, y values, x values)
 
 
 def prepare(group, var, o: PlotOptions) -> Plan:
@@ -63,23 +70,24 @@ def prepare(group, var, o: PlotOptions) -> Plan:
             index[i] = ix.indices(shape[i])[0]
     kept = [i for i, ix in enumerate(index) if isinstance(ix, slice)]
 
+    points = _point_dim(group, var, kept, o.mode) if o.mode in ("auto", "map") else None
     mode = o.mode
     if mode == "auto":
-        mode = "value" if not kept else "line" if len(kept) == 1 else "map"
+        mode = "value" if not kept else "map" if points or len(kept) > 1 else "line"
     auto: list[str] = []
-    if mode == "map":
+    if mode == "map" and points:
+        for i in kept:  # fix the other dims (time, level) at their first index
+            if i != points[0]:
+                index[i] = index[i].indices(shape[i])[0]
+                auto.append(dims[i])
+        kept = [points[0]]
+    elif mode == "map":
         if len(kept) < 2:
             names = ", ".join(dims[i] for i in kept) or "none"
-            mesh = [c.name for c in geo_coords(group) if kept and c.dimensions == (names,)]
-            hint = (
-                f"; {names} has latitude/longitude in {', '.join(mesh)}: it is a mesh or a "
-                f"set of points, which ncgaze does not draw as a map"
-                if mesh
-                else ""
-            )
             raise NcGazeError(
-                f"a map needs two dimensions longer than 1, but the selection "
-                f"leaves {len(kept)} ({names}){hint}; try --plot line or --plot hist"
+                f"a map needs two dimensions longer than 1, or one with x/y or latitude/"
+                f"longitude coordinates, but the selection leaves {len(kept)} ({names}); "
+                f"try --plot line or --plot hist"
             )
         for i in kept[:-2]:  # fix leading dims (time, level) at their first index
             index[i] = index[i].indices(shape[i])[0]
@@ -101,9 +109,71 @@ def prepare(group, var, o: PlotOptions) -> Plan:
     except (RuntimeError, OSError, ValueError) as e:
         raise NcGazeError(f"could not read {var.name!r}: {e}") from None
     plan = Plan(mode, data, used, kept, auto, stride, str(attr(var, "units", "") or ""))
-    if mode == "map":
+    if mode == "map" and points:
+        yc, xc, geographic = points[1]
+        y, x = (_degrees(c, read(c, [used[points[0]]])) for c in (yc, xc))
+        plan.points = (yc, xc, geographic, y, x)
+    elif mode == "map":
         plan.geo = _map_geo(group, var, plan)
     return plan
+
+
+def _point_dim(group, var, kept: list[int], mode: str):
+    """(dimension index, (y, x, geographic)) for a kept dimension to draw as a map of points."""
+    for i in kept:
+        coords = point_coords(group, var.dimensions[i])
+        wanted = var.shape[i] >= MESH_POINTS or (mode == "map" and len(kept) == 1)
+        if coords and wanted:
+            return i, coords
+    return None
+
+
+def _degrees(var, values: np.ndarray) -> np.ndarray:
+    """Latitude or longitude in degrees (MPAS and ICON store radians)."""
+    units = str(attr(var, "units", "") or "").lower()
+    return np.degrees(values) if units.startswith("rad") else values
+
+
+def points_raster(plan: Plan, max_w: int, max_h: int, pixel_aspect: float):
+    """Bin a map of points into a grid at screen resolution, each cell the mean of its points.
+
+    max_h counts pixel rows; pixel_aspect is pixel height / width (1 for half-blocks, 2 for
+    characters). x and y keep equal scale, with longitude shrunk by cos(latitude). Returns
+    (grid with row 0 at the top, y at each row's centre, x at each column's centre).
+    """
+    _, _, geographic, y, x = plan.points
+    v = plan.data.ravel()
+    ok = np.isfinite(x) & np.isfinite(y)
+    if not ok.any():
+        return np.full((1, 1), np.nan), np.array([np.nan]), np.array([np.nan])
+    x0, x1, y0, y1 = x[ok].min(), x[ok].max(), y[ok].min(), y[ok].max()
+    dx, dy = float(x1 - x0), float(y1 - y0)
+    ex = dx * np.cos(np.deg2rad((y0 + y1) / 2)) if geographic else dx
+    ex, dy = ex or dy or 1.0, dy or ex or 1.0
+    s = min(max_w / ex, max_h * pixel_aspect / dy)
+    w = int(max(1, min(max_w, round(ex * s))))
+    h = int(max(1, min(max_h, round(dy * s / pixel_aspect))))
+    col = np.clip(((x - x0) / (dx or 1) * w).astype(int), 0, w - 1)
+    row = np.clip(((y1 - y) / (dy or 1) * h).astype(int), 0, h - 1)  # north up
+    use = ok & np.isfinite(v)
+    cell = row[use] * w + col[use]
+    counts = np.bincount(cell, minlength=w * h)
+    sums = np.bincount(cell, weights=v[use], minlength=w * h)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        grid = np.where(counts > 0, sums / counts, np.nan).reshape(h, w)
+    ycen = y1 - (np.arange(h) + 0.5) * (dy or 1) / h
+    xcen = x0 + (np.arange(w) + 0.5) * (dx or 1) / w
+    return grid, ycen, xcen
+
+
+def point_axis_title(plan: Plan) -> str:
+    yc, xc, *_ = plan.points
+
+    def one(axis: str, c) -> str:
+        units = "degrees" if plan.points[2] else str(attr(c, "units", "") or "")
+        return f"{axis}: {c.name}" + (f" [{units}]" if units else "")
+
+    return f"{one('y', yc)}  {one('x', xc)}"
 
 
 def _map_geo(group, var, plan: Plan) -> list:
@@ -200,7 +270,7 @@ def show(console: Console, group, var, o: PlotOptions) -> None:
     if units:
         title.append(f" [{units}]", style="green")
     if stride > 1:
-        title.append(f"  every {stride}th point along each axis", style="yellow")
+        title.append(f"  every {ordinal(stride)} point along each axis", style="yellow")
 
     if mode == "hist":
         valid = int(np.isfinite(data).sum())
@@ -219,6 +289,10 @@ def show(console: Console, group, var, o: PlotOptions) -> None:
             console,
             lineplot(data, max_width=width, max_rows=min(height, 25), ascii=ascii, xlabels=labels),
         )
+        return
+
+    if plan.points is not None:
+        _show_points(console, var, plan, o, title, width, height, ascii)
         return
 
     # map
@@ -254,6 +328,41 @@ def show(console: Console, group, var, o: PlotOptions) -> None:
             units=units,
         ),
     )
+
+
+def _show_points(console, var, plan: Plan, o: PlotOptions, title, width, height, ascii):
+    dim = var.dimensions[plan.kept[0]]
+    n = int(np.isfinite(plan.data).sum())
+    title.append(f"  map of {n:,} {dim} points  {point_axis_title(plan)}", style="dim")
+    console.print(title)
+    if not n:
+        console.print(Text("(all values in this slice are missing)", style="yellow"))
+        return
+    max_px, aspect = (height, 2.0) if ascii else (height * 2, 1.0)
+    lw = 0
+    for _ in range(2):  # the label width decides the room for the map, which sets the labels
+        grid, ycen, xcen = points_raster(plan, max(8, width - lw - 2), max_px, aspect)
+        ylab = [fmt_num(v, 4) for v in ycen]
+        new = max(len(ylab[0]), len(ylab[-1]), len(ylab[len(ylab) // 2]))
+        if new <= lw:
+            break
+        lw = new
+    vmin, vmax, cmap = scale(grid, o)
+    lines = heatmap(
+        grid,
+        vmin=vmin,
+        vmax=vmax,
+        cmap=cmap,
+        max_width=width,
+        max_rows=height,
+        ascii=ascii,
+        ylabels=ylab,
+        xlabels=[fmt_num(v, 4) for v in xcen],
+        units=plan.units,
+        exact=True,
+    )
+    _print(console, lines)
+    console.print(Text("each cell shows the mean of the points in it", style="dim"))
 
 
 def _print(console: Console, lines: list[Text]) -> None:

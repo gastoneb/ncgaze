@@ -286,3 +286,21 @@ def test_remote_coordinates_in_many_chunks_are_read_at_the_ends(tmp_path):
         s = describe.coord_summary(z["t"])
     assert (s["first"], s["last"], s["step"]) == (0, 1998, "Δ 2 (from first step)")
     assert "order" not in s
+
+
+@pytest.mark.skipif(not ZARR3, reason="zarr-python 3 string arrays")
+def test_string_coordinates_label_a_selection(tmp_path):
+    # zarr-python 3 returns a string value as a 0-d array, which once went through float().
+    store = str(tmp_path / "s.zarr")
+    g = zarr.open_group(store, mode="w")
+    v = g.create_array("snw", shape=(3, 5), dtype="f4", dimension_names=["time", "node"])
+    v[:] = np.arange(15, dtype="f4").reshape(3, 5)
+    v.attrs["coordinates"] = "domain"
+    g.create_array("domain", shape=(5,), dtype=str, dimension_names=["node"])[:] = np.array(
+        ["pm", "pm", "ab", "ab", "pm"]
+    )
+    with open_dataset(store) as z:
+        r = Toolbox(z, store).call("stats", {"variable": "snw", "isel": "node=2"})
+    assert not r.is_error, r.text
+    assert "domain=ab" in json.loads(r.text)["selection"]["node"]
+    assert main([store, "snw", "--isel", "node=2", "-P"]) == 0

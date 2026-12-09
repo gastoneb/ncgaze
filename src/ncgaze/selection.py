@@ -11,6 +11,7 @@ import numpy as np
 from . import NcGazeError
 from .coords import (
     as_float,
+    chunks_touched,
     decode_time,
     find_coord,
     fmt_num,
@@ -149,6 +150,51 @@ def slice_len(ix: slice, size: int) -> int:
     return len(range(*ix.indices(size)))
 
 
+# A read whose chunks add up to more than this (uncompressed), and to many times the data
+# selected, gets a note first: a snapshot of a file chunked for time series reads all of it.
+SLOW_READ_BYTES = 1_000_000_000
+LISTENERS: list = []  # callables given each note; the CLI prints it, the MCP tools return it
+
+
+def human_size(nbytes: float) -> str:
+    for unit, scale in (("GB", 1e9), ("MB", 1e6), ("kB", 1e3)):
+        if nbytes >= scale:
+            return f"{nbytes / scale:,.1f} {unit}"
+    return f"{int(nbytes)} bytes"
+
+
+def read_note(var, index: list) -> str | None:
+    """Why a read will be slow, if its chunks hold far more than the selection, else None."""
+    try:
+        chunks = var.chunking()
+    except (AttributeError, RuntimeError):
+        return None
+    if chunks in (None, "contiguous") or dap_slab(var):  # contiguous files read just the part
+        return None
+    itemsize = getattr(var.dtype, "itemsize", 8)
+    touched = chunks_touched(var.shape, chunks, tuple(index))
+    nbytes = touched * math.prod(chunks) * itemsize
+    wanted = itemsize * math.prod(
+        slice_len(ix, n) for ix, n in zip(index, var.shape, strict=True) if isinstance(ix, slice)
+    )
+    if nbytes < SLOW_READ_BYTES or nbytes < 10 * wanted:
+        return None
+    layout = " × ".join(f"{c} {d}" for c, d in zip(chunks, var.dimensions, strict=True))
+    return (
+        f"this reads {touched:,} chunks ({human_size(nbytes)} uncompressed) to get "
+        f"{human_size(wanted)} of {var.name}, which is stored in chunks of {layout}; "
+        "it may take a while"
+    )
+
+
+def announce(var, index: list) -> None:
+    if LISTENERS:
+        note = read_note(var, index)
+        if note:
+            for listener in LISTENERS:
+                listener(note)
+
+
 def read_subset(var, index: list, limit: int) -> tuple[np.ndarray, list, int]:
     """Read var[index] as floats, striding every kept dimension if it exceeds `limit` elements.
 
@@ -163,6 +209,7 @@ def read_subset(var, index: list, limit: int) -> tuple[np.ndarray, list, int]:
         for i in kept:
             start, stop, step = index[i].indices(var.shape[i])
             index[i] = slice(start, stop, step * stride)
+    announce(var, index)
     return read(var, index), index, stride
 
 

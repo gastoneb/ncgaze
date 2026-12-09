@@ -25,7 +25,8 @@ from .describe import (
 )
 from .plot import CMAPS
 from .render import overview, variable
-from .selection import parse_assignments
+from .selection import LISTENERS, human_size, parse_assignments
+from .stats import PROGRESS
 from .view import PlotOptions, show
 from .zarrstore import is_url, open_dataset
 
@@ -153,6 +154,11 @@ def main(argv: list[str] | None = None) -> int:
         no_color=True if args.color == "never" else None,
     )
     err = Console(stderr=True, highlight=False)
+
+    def note(text: str) -> None:
+        err.print(Text("note: ", style="yellow") + Text(text))
+
+    LISTENERS.append(note)
     try:
         return run(args, console)
     except BrokenPipeError:
@@ -177,6 +183,8 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     except KeyboardInterrupt:
         return 130
+    finally:
+        LISTENERS.remove(note)
 
 
 def run(args: argparse.Namespace, console: Console) -> int:
@@ -201,7 +209,7 @@ def run(args: argparse.Namespace, console: Console) -> int:
                         f"{REMOTE_STATS_LIMIT:,} allowed for remote data; leave out -s, or "
                         "compute statistics on a local copy"
                     )
-            with _spinner(console, "computing statistics…", args.stats and not args.json):
+            with _progress(console, "computing statistics…", args.stats, not args.json):
                 info = describe_file(args.file, ds, group, stats=args.stats)
             if args.json:
                 _dump(info)
@@ -218,7 +226,7 @@ def run(args: argparse.Namespace, console: Console) -> int:
         if want_stats and remote and n > REMOTE_STATS_LIMIT:
             want_stats = False
             note = f"skipped: {n:,} values is too many to download from a remote store"
-        with _spinner(console, "reading…", not args.json):
+        with _progress(console, "reading…", True, not args.json):
             info = describe_variable(var, kind, stats=want_stats, coords=True)
         if args.json:
             _dump(info)
@@ -251,11 +259,43 @@ def run(args: argparse.Namespace, console: Console) -> int:
         return 0
 
 
-def _spinner(console: Console, message: str, wanted: bool):
-    """A progress spinner, only when writing to an interactive terminal."""
-    if wanted and sys.stdout.isatty():
-        return console.status(message, spinner="dots")
-    return contextlib.nullcontext()
+BIG_STATS_BYTES = 1_000_000_000  # without a terminal, say when statistics read this much
+
+
+@contextlib.contextmanager
+def _progress(console: Console, message: str, wanted: bool, spinner: bool):
+    """Progress while statistics are computed: a spinner with the variable and how far it
+    has got in an interactive terminal; otherwise a line on stderr for each big variable,
+    so a long silent wait doesn't look like a hang."""
+    if not wanted:
+        yield
+        return
+    tty = spinner and sys.stdout.isatty()  # no spinner mixed into JSON
+    status = console.status(message, spinner="dots") if tty else None
+    err = Console(stderr=True, highlight=False)
+    told: set = set()
+
+    def update(var, done: int, total: int) -> None:
+        nbytes = total * getattr(var.dtype, "itemsize", 8)
+        if status is not None:
+            share = f"{done / total:.0%} of {human_size(nbytes)}"
+            status.update(f"statistics for {var.name}: {share}")
+        elif nbytes >= BIG_STATS_BYTES and var.name not in told:
+            told.add(var.name)
+            err.print(
+                Text("note: ", style="yellow")
+                + Text(f"computing statistics for {var.name} reads {human_size(nbytes)}…")
+            )
+
+    PROGRESS.append(update)
+    try:
+        if status is None:
+            yield
+        else:
+            with status:
+                yield
+    finally:
+        PROGRESS.remove(update)
 
 
 def _dump(obj) -> None:

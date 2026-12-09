@@ -1,6 +1,6 @@
 """ncgaze: summarize and visualize NetCDF files in the terminal."""
 
-__version__ = "0.1.0"
+__version__ = "0.1.1"
 
 
 class NcGazeError(Exception):
