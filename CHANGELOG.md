@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.1.1 (unreleased)
+
+- Maps of unstructured meshes: values on mesh nodes or cells with 1-D x/y or
+  latitude/longitude coordinates are drawn as a map, in the terminal and as PNG.
+- A note before a read that cuts across the file's chunking (one day from a file chunked
+  for time series), saying how much it reads and why. The MCP tools return it with the result.
+- `-s` shows its progress, or says what it is reading when there is no terminal.
+- Fixed: the MCP `stats` and `top_values` tools failed on Zarr stores with a string
+  coordinate ("could not convert string to float").
+- The MCP tools accept `sel` and `isel` as objects (`{"time": 0}`) as well as text.
+- "every 31st point", not "31th".
+
 ## 0.1.0 (2026-12-08)
 
 First release.

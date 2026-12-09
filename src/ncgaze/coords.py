@@ -297,3 +297,45 @@ def ordinal(n: int) -> str:
     """1st, 2nd, 3rd, 4th, 11th, 12th, 13th, 21st, 31st, ..."""
     suffix = "th" if 10 <= n % 100 <= 20 else {1: "st", 2: "nd", 3: "rd"}.get(n % 10, "th")
     return f"{n}{suffix}"
+
+
+def chunks_touched(shape, chunks, key: tuple) -> int:
+    """How many storage chunks a read of `key` (ints and slices, one per dimension) needs."""
+    if chunks is None or chunks == "contiguous":
+        chunks = list(shape)
+    touched = 1
+    for k, n, c in zip(key, shape, chunks, strict=True):
+        if isinstance(k, slice):
+            idx = range(*k.indices(n))
+            if not idx:
+                return 0
+            lo, hi = min(idx[0], idx[-1]), max(idx[0], idx[-1])
+            touched *= min(len(idx), hi // c - lo // c + 1)
+        elif isinstance(k, (list, np.ndarray)):
+            touched *= len(np.unique(np.asarray(k) % n // c))
+    return touched
+
+
+_PROJECTED = {"projection_x_coordinate": "x", "projection_y_coordinate": "y"}
+
+
+def point_coords(group, dim: str):
+    """The 1-D coordinates that place each point along `dim` on a map, as (y, x, geographic):
+    latitude and longitude, or projected y and x. They make a mesh's nodes or a set of
+    stations mappable. None unless both are found; parent groups are searched too."""
+    found: dict = {}
+    g = group
+    while g is not None:
+        for name, v in g.variables.items():
+            if name == dim or tuple(v.dimensions) != (dim,) or not is_numeric(v):
+                continue
+            kind = geo_kind(v) or _PROJECTED.get(str(attr(v, "standard_name", "") or "").lower())
+            kind = kind or {"X": "x", "Y": "y"}.get(str(attr(v, "axis", "") or "").upper())
+            if kind:
+                found.setdefault(kind, v)
+        g = g.parent
+    if "lat" in found and "lon" in found:
+        return found["lat"], found["lon"], True
+    if "y" in found and "x" in found:
+        return found["y"], found["x"], False
+    return None

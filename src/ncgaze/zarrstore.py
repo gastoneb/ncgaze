@@ -22,6 +22,7 @@ import sys
 import numpy as np
 
 from . import NcGazeError
+from .coords import chunks_touched
 
 ZARR_MARKERS = (".zgroup", ".zarray", ".zmetadata", "zarr.json")
 INTERNAL_ATTRS = {
@@ -304,16 +305,7 @@ class ZarrVariable:
         if i is not None:
             key = key[:i] + (slice(None),) * (self.ndim - len(key) + 1) + key[i + 1 :]
         key = key + (slice(None),) * (self.ndim - len(key))
-        touched = 1
-        for k, n, c in zip(key, self.shape, chunks, strict=True):
-            if isinstance(k, slice):
-                idx = range(*k.indices(n))
-                if not idx:
-                    return
-                lo, hi = min(idx[0], idx[-1]), max(idx[0], idx[-1])
-                touched *= min(len(idx), hi // c - lo // c + 1)
-            elif isinstance(k, (list, np.ndarray)):
-                touched *= len(np.unique(np.asarray(k) % n // c))
+        touched = chunks_touched(self.shape, chunks, key)
         nbytes = touched * math.prod(chunks) * np.dtype(self._array.dtype).itemsize
         if nbytes > limit:
             raise NcGazeError(

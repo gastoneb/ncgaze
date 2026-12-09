@@ -143,3 +143,26 @@ def make_mesh(path: str) -> str:
         depth.mesh, depth.location = "mesh", "face"
         depth[:] = [10, 20]
     return path
+
+
+def make_points(path: str, n: int = 3000) -> str:
+    """Values on the nodes of an unstructured mesh, placed by projected x/y in metres."""
+    rng = np.random.default_rng(0)
+    x = rng.uniform(400_000, 500_000, n)
+    y = rng.uniform(4_900_000, 4_950_000, n)
+    with netCDF4.Dataset(path, "w") as ds:
+        ds.createDimension("time", 3)
+        ds.createDimension("node", n)
+        t = ds.createVariable("time", "f8", ("time",))
+        t.units = "days since 2000-01-01"
+        t[:] = [0, 1, 2]
+        for name, values in (("x", x), ("y", y)):
+            v = ds.createVariable(name, "f8", ("node",))
+            v.units = "m"
+            v.standard_name = f"projection_{name}_coordinate"
+            v[:] = values
+        head = ds.createVariable("head", "f4", ("time", "node"))
+        head.units = "m"
+        head.coordinates = "x y"
+        head[:] = (x - 400_000) / 1000 + np.arange(3)[:, None]  # rising eastward
+    return path

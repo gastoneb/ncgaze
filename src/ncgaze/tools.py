@@ -32,7 +32,7 @@ from .coords import (
     json_safe,
 )
 from .describe import classify, coord_summary, describe_file, describe_variable, find_variable
-from .selection import build_index, parse_assignments, read, slice_len
+from .selection import LISTENERS, announce, build_index, parse_assignments, read, slice_len
 from .view import PlotOptions, show
 
 MAX_READ = 50_000_000  # values a tool may read for one exact computation
@@ -177,7 +177,8 @@ TOOLS = [
     ),
     _tool(
         "plot",
-        "Plot a selection: a colour map for 2-D data, a line plot for 1-D (bars for named "
+        "Plot a selection: a colour map for 2-D data or for an unstructured mesh, a line plot "
+        "for 1-D (bars for named "
         "categories such as stations), or a histogram. Returns a PNG image you can look at, "
         "saved to a file whose path is given, plus an ASCII version for text-only displays. "
         "Tell the user where the PNG is; show the ASCII plot in a code block if they cannot "
@@ -187,7 +188,10 @@ TOOLS = [
             "kind": {
                 "type": "string",
                 "enum": ["auto", "map", "line", "hist"],
-                "description": "Plot type (default auto: line for 1-D, map for 2-D).",
+                "description": (
+                    "Plot type (default auto: line for 1-D, map for 2-D, and a map of points "
+                    "for mesh nodes or cells with x/y or latitude/longitude coordinates)."
+                ),
             },
             "sel": SEL,
             "isel": ISEL,
@@ -303,6 +307,8 @@ class Toolbox:
         fn = getattr(self, f"tool_{name}", None) if name in NAMES else None
         if fn is None:
             return Result(f"unknown tool {name!r}; available: {', '.join(NAMES)}", True)
+        notes: list[str] = []
+        LISTENERS.append(notes.append)
         try:
             result = fn(**(arguments or {}))
         except TypeError as e:
@@ -311,8 +317,14 @@ class Toolbox:
             return Result(str(e), True)
         except Exception as e:  # report and keep going; the model sees the failure
             return Result(f"{type(e).__name__}: {e}", True)
+        finally:
+            LISTENERS.remove(notes.append)
         if isinstance(result, Result):
+            if notes:  # why the call was slow, and how the file is laid out
+                result = result._replace(text=result.text + "\nnote: " + notes[0])
             return result
+        if notes and isinstance(result, dict):
+            result["note"] = notes[0]
         text = json.dumps(json_safe(result), allow_nan=False)
         if len(text) > MAX_RESULT_CHARS:
             return Result(
@@ -400,6 +412,7 @@ class Toolbox:
                 f"selection has {n:,} values, more than the {MAX_READ:,} a tool "
                 f"may read; narrow it with sel/isel"
             )
+        announce(var, index)
         data = read(var, index)
         positions = {i: np.arange(var.shape[i])[index[i]] for i in kept}
         return index, kept, data, positions

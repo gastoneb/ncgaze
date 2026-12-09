@@ -11,6 +11,7 @@ from .coords import as_float, is_numeric
 from .selection import dap_get, dap_slab
 
 BLOCK = 1 << 22  # elements read per block (~32 MB as float64)
+PROGRESS: list = []  # callables given (variable, values read, values in all) after each block
 
 
 def blocks(shape, limit: int = BLOCK):
@@ -45,9 +46,12 @@ def compute_stats(var, limit: int = BLOCK) -> dict | None:
     total = missing = n = 0
     mean = m2 = 0.0
     vmin, vmax = math.inf, -math.inf
+    size = math.prod(var.shape)
     for idx in blocks(var.shape, limit):
         a = as_float(dap_get(var, idx) if idx else var[...]).ravel()
         total += a.size
+        for listener in PROGRESS:
+            listener(var, total, size)
         ok = a[np.isfinite(a)]
         missing += a.size - ok.size
         if not ok.size:

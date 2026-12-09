@@ -90,7 +90,8 @@ ncgaze mcp                          # tools for Claude Code, Copilot, ... (optio
   `coordinates`, `grid_mapping`, `formula_terms` coefficients) and UGRID mesh variables
   (topology, node coordinates, connectivity) are tagged `aux`. Nested groups are shown
   recursively.
-- `-s` reads every variable block by block (memory stays bounded) for statistics.
+- `-s` reads every variable block by block (memory stays bounded) for statistics, showing
+  how far it has got.
 
 **Variable view** (`ncgaze FILE VAR`; add `-P` to show only the plot)
 - Attributes, chunking and compression, and statistics.
@@ -102,9 +103,14 @@ ncgaze mcp                          # tools for Claude Code, Copilot, ... (optio
 - Curvilinear grids are drawn in index space, not reprojected: the title gives the ranges
   of the 2-D latitude and longitude over the plotted region, and north is up when the 2-D
   latitude shows which way that is. The variable details list the 2-D coordinates with
-  their ranges. Unstructured meshes (UGRID, MPAS, ICON) are not drawn as maps: a variable on
-  mesh cells is plotted against the cell index, as a line or histogram (or a map of cells
-  against time or level).
+  their ranges.
+- Values on the nodes or cells of an unstructured mesh are drawn as a map when the mesh
+  dimension has 1-D x/y or latitude/longitude coordinates and at least 1000 points: each
+  terminal cell shows the mean of the points in it, and the PNG draws every point. Other
+  dimensions (time, level) are fixed at their first index. Fewer points, such as a set of
+  stations, are mapped with `--plot map`.
+- A selection that cuts across the file's chunking, such as one day from a file chunked
+  for time series, gets a note before the read saying how much it has to read, and why.
 - `--plot hist` draws a histogram instead.
 
 ![maps](docs/media/map.gif)

@@ -60,7 +60,7 @@ def render(group, var, o: PlotOptions) -> tuple[bytes, str]:
     if geo_note(plan):  # a curvilinear grid drawn in index space: say where it is
         subtitle += f"{' · ' if subtitle else ''}{geo_note(plan)}"
 
-    fig = Figure(figsize=(10, 5.2), dpi=100, layout="constrained")
+    fig = Figure(figsize=(_width(plan), 5.2), dpi=100, layout="constrained")
     ax = fig.subplots()
     finite = plan.data[np.isfinite(plan.data)]
     if plan.mode == "hist":
@@ -69,6 +69,8 @@ def render(group, var, o: PlotOptions) -> tuple[bytes, str]:
         ax.set_ylabel("count")
     elif plan.mode == "line":
         _line(ax, group, var, plan, quantity)
+    elif plan.points is not None:
+        _points(fig, ax, plan, o, quantity)
     else:
         _map(fig, ax, group, var, plan, o, quantity)
 
@@ -93,6 +95,22 @@ def render(group, var, o: PlotOptions) -> tuple[bytes, str]:
         + (f"; {plan.data.size - finite.size:,} missing" if finite.size < plan.data.size else "")
     )
     return buf.getvalue(), caption
+
+
+def _width(plan) -> float:
+    """Figure width in inches: 10, or narrower for a map of points taller than it is wide."""
+    if plan.points is None:
+        return 10.0
+    _, _, geographic, y, x = plan.points
+    ok = np.isfinite(x) & np.isfinite(y)
+    if not ok.any():
+        return 10.0
+    dx, dy = np.ptp(x[ok]), np.ptp(y[ok])
+    if geographic:
+        dx *= np.cos(np.deg2rad(np.mean(y[ok])))
+    if not dy:
+        return 10.0
+    return float(np.clip(4.2 * dx / dy + 2.5, 6, 10))  # map ~4.2 in tall, plus labels and bar
 
 
 def _ticks(values, labels: list[str], numeric: bool) -> tuple[list[float], list[str]]:
@@ -216,5 +234,44 @@ def _map(fig, ax, group, var, plan, o: PlotOptions, quantity: str) -> None:
             ax.set_aspect(dy / dx)  # a degree of latitude as tall as a degree of longitude is wide
     ax.set_xlabel(xtitle)
     ax.set_ylabel(ytitle)
+    bar = fig.colorbar(image, ax=ax, shrink=0.85, pad=0.02)
+    bar.set_label(quantity)
+
+
+def _points(fig, ax, plan, o: PlotOptions, quantity: str) -> None:
+    """A map of points (mesh nodes or cells, stations) at their x/y or longitude/latitude."""
+    import matplotlib as mpl
+
+    yc, xc, geographic, y, x = plan.points
+    v = plan.data.ravel()
+    ok = np.isfinite(x) & np.isfinite(y)
+    have = ok & np.isfinite(v)
+    vmin, vmax, cmap = scale(v[have], o)
+    size = float(np.clip(30_000 / max(1, ok.sum()), 0.3, 30))  # smaller dots for more points
+    if (ok & ~have).any():
+        ax.scatter(x[ok & ~have], y[ok & ~have], s=size, c=MISSING, linewidths=0, rasterized=True)
+    image = ax.scatter(
+        x[have],
+        y[have],
+        c=v[have],
+        s=size,
+        cmap=mpl.colormaps[MPL_CMAPS.get(cmap, cmap)],
+        vmin=vmin,
+        vmax=vmax,
+        linewidths=0,
+        rasterized=True,
+    )
+    if geographic and ok.any():  # a degree of latitude as tall as a degree of longitude is wide
+        ax.set_aspect(1 / max(0.05, np.cos(np.deg2rad(np.nanmean(y[ok])))))
+    else:
+        ax.set_aspect("equal")
+
+    def title(c) -> str:
+        units = "degrees" if geographic else str(attr(c, "units", "") or "")
+        return f"{c.name} [{units}]" if units else c.name
+
+    ax.set_xlabel(title(xc))
+    ax.set_ylabel(title(yc))
+    ax.ticklabel_format(useOffset=False, style="plain")
     bar = fig.colorbar(image, ax=ax, shrink=0.85, pad=0.02)
     bar.set_label(quantity)
