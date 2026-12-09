@@ -267,3 +267,12 @@ def test_overview_of_a_file_with_many_variables(tmp_path):
             v.long_name, v.units = f"a fairly long description of quantity number {i}", "m"
         r = ok(Toolbox(d, str(path)).call("overview", {}))
     assert r["root"]["variables_omitted"] == 90 and "describe_variable" in r["note"]
+
+
+def test_selections_may_be_objects(box):
+    # Some clients send {"time": 0} although the schema asks for "time=0".
+    as_text = box.call("stats", {"variable": "tas", "isel": "time=0", "sel": "lat=40..60"})
+    as_object = box.call(
+        "stats", {"variable": "tas", "isel": {"time": 0}, "sel": {"lat": "40..60"}}
+    )
+    assert not as_object.is_error and as_object.text == as_text.text

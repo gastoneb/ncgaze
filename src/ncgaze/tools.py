@@ -80,6 +80,14 @@ def _aux_value(value) -> str:
     return str(value)
 
 
+def _assignments(spec) -> dict[str, str]:
+    """A tool's sel or isel: 'time=0,lat=10', or the object {"time": 0, "lat": 10}, which
+    some clients send although the schema asks for a string."""
+    if isinstance(spec, dict):
+        return {str(k).strip(): str(v).strip() for k, v in spec.items()}
+    return parse_assignments([str(spec)] if spec else [])
+
+
 def _tool(name: str, description: str, properties: dict, required: list[str] | None = None) -> dict:
     return {
         "name": name,
@@ -382,8 +390,8 @@ class Toolbox:
         index = build_index(
             var,
             group,
-            parse_assignments([str(isel)] if isel else []),
-            parse_assignments([str(sel)] if sel else []),
+            _assignments(isel),
+            _assignments(sel),
         )
         kept = [i for i, ix in enumerate(index) if isinstance(ix, slice)]
         n = math.prod(slice_len(index[i], var.shape[i]) for i in kept)
@@ -700,8 +708,8 @@ class Toolbox:
             mode=kind,
             cmap=cmap,
             robust=bool(robust),
-            sel=parse_assignments([str(sel)] if sel else []),
-            isel=parse_assignments([str(isel)] if isel else []),
+            sel=_assignments(sel),
+            isel=_assignments(isel),
         )
         png, caption = render(group, var, opts)
         try:  # exclusive create: a file that appeared while rendering is not replaced either
