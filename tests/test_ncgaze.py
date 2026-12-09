@@ -361,3 +361,21 @@ def test_a_bare_year_selects_that_year(sample, capsys):
     assert code == 0 and "time = " not in out  # the whole year, every step kept
     code, _, err = run(capsys, sample, "tas", "--sel", "time=2001..2002")
     assert code == 2 and "no values in range" in err
+
+
+def test_ordinals():
+    from ncgaze.coords import ordinal
+
+    assert [ordinal(n) for n in (1, 2, 3, 4, 11, 12, 13, 21, 31, 102, 111)] == [
+        "1st",
+        "2nd",
+        "3rd",
+        "4th",
+        "11th",
+        "12th",
+        "13th",
+        "21st",
+        "31st",
+        "102nd",
+        "111th",
+    ]

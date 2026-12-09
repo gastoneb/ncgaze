@@ -13,7 +13,17 @@ import cftime
 import numpy as np
 
 from . import NcGazeError
-from .coords import as_float, attr, calendar, dim_labels, find_coord, fmt_num, is_numeric, is_time
+from .coords import (
+    as_float,
+    attr,
+    calendar,
+    dim_labels,
+    find_coord,
+    fmt_num,
+    is_numeric,
+    is_time,
+    ordinal,
+)
 from .view import PlotOptions, geo_note, map_axes, prepare, scale, selection_text
 
 MPL_CMAPS = {"viridis": "viridis", "rdbu": "RdBu_r", "blues": "Blues", "gray": "gray"}
@@ -46,7 +56,7 @@ def render(group, var, o: PlotOptions) -> tuple[bytes, str]:
     subtitle = sel.plain.removeprefix("selection").strip() if sel is not None else ""
     subtitle = re.sub(r" \[[^\]]*\]", "", subtitle)  # index ranges are noise in a figure
     if plan.stride > 1:
-        subtitle += f"{' · ' if subtitle else ''}every {plan.stride}th point"
+        subtitle += f"{' · ' if subtitle else ''}every {ordinal(plan.stride)} point"
     if geo_note(plan):  # a curvilinear grid drawn in index space: say where it is
         subtitle += f"{' · ' if subtitle else ''}{geo_note(plan)}"
 

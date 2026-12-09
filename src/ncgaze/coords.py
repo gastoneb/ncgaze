@@ -291,3 +291,9 @@ def dim_labels(group, dim: str, positions) -> tuple[list[str], str, np.ndarray |
     if is_time(c):
         return [s or "missing" for s in decode_time(c, vals)], "", vals
     return [fmt_num(v) for v in vals], str(attr(c, "units", "") or ""), vals
+
+
+def ordinal(n: int) -> str:
+    """1st, 2nd, 3rd, 4th, 11th, 12th, 13th, 21st, 31st, ..."""
+    suffix = "th" if 10 <= n % 100 <= 20 else {1: "st", 2: "nd", 3: "rd"}.get(n % 10, "th")
+    return f"{n}{suffix}"

@@ -19,6 +19,7 @@ from .coords import (
     geo_kind,
     is_numeric,
     label_variable,
+    ordinal,
 )
 from .plot import heatmap, histogram, lineplot
 from .selection import build_index, read, read_subset, slice_len
@@ -200,7 +201,7 @@ def show(console: Console, group, var, o: PlotOptions) -> None:
     if units:
         title.append(f" [{units}]", style="green")
     if stride > 1:
-        title.append(f"  every {stride}th point along each axis", style="yellow")
+        title.append(f"  every {ordinal(stride)} point along each axis", style="yellow")
 
     if mode == "hist":
         valid = int(np.isfinite(data).sum())
