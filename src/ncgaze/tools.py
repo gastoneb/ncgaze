@@ -70,6 +70,9 @@ def _aux_value(value) -> str:
         return value.decode(errors="replace")
     if isinstance(value, np.ndarray) and value.dtype.kind == "S":
         return b"".join(value.tolist()).decode(errors="replace").strip()
+    if isinstance(value, np.ndarray) and value.dtype.kind not in "biufcm":
+        # Strings in Zarr: zarr-python 3 returns a 0-d array of StringDType, object or <U.
+        return "".join(str(x) for x in value.ravel().tolist()).strip()
     if np.ma.is_masked(value):
         return "missing"
     if isinstance(value, (float, np.floating, np.ndarray)):
