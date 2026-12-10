@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Bolder line plots (#8). Terminal plots were faded by the style of their axis labels: the
+  line was dimmed, and so was the top half of each pixel in colour maps. The line is now
+  two braille dots thick, in bold, in the terminal's text colour; PNG lines are thicker.
+
 ## 0.1.1 (unreleased)
 
 - Maps of unstructured meshes: values on mesh nodes or cells with 1-D x/y or

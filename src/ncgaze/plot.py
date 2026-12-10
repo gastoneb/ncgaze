@@ -111,9 +111,11 @@ def axis_labels(width: int, left: str, mid: str, right: str) -> str:
 
 
 def _gutter(labels: dict[int, str], nrows: int, lw: int, ascii: bool) -> list[Text]:
+    """The y axis for each row. Only the axis is dim: as the style of the whole line, dim
+    would also fade the data appended after it."""
     tick, bar = ("|", "|") if ascii else ("┤", "│")
     return [
-        Text(f"{labels.get(r, ''):>{lw}} " + (tick if r in labels else bar), style=AXIS)
+        Text.assemble((f"{labels.get(r, ''):>{lw}} " + (tick if r in labels else bar), AXIS))
         for r in range(nrows)
     ]
 
@@ -222,9 +224,13 @@ def lineplot(
     max_rows: int,
     ascii: bool = False,
     xlabels: list[str] | None = None,
-    color: str = "cyan",
+    style: str = "bold",
 ) -> list[Text]:
-    """A line plot of a 1-D series against its index (labelled with xlabels)."""
+    """A line plot of a 1-D series against its index (labelled with xlabels).
+
+    The line is drawn two braille dots thick, in the terminal's own text colour, so it stands
+    out on light and dark backgrounds alike: one-dot braille lines are faint.
+    """
     y = np.asarray(y, dtype=float).ravel()
     n = y.size
     finite = np.isfinite(y)
@@ -273,7 +279,12 @@ def lineplot(
             dtop, dbot = min(top, prev[1]), max(bot, prev[0])
         prev = (top, bot)
         for r in range(dtop, dbot + 1):
-            grid[r // cy, x // cx] |= 1 if ascii else BRAILLE_BITS[x % cx][r % cy]
+            if ascii:
+                grid[r, x] = 1
+                continue
+            for rr in (r, r + 1) if r + 1 < Y else (r - 1, r):  # a 2x2-dot brush
+                for xx in (x, x + 1) if x + 1 < X else (x - 1, x):
+                    grid[rr // cy, xx // cx] |= BRAILLE_BITS[xx % cx][rr % cy]
 
     lines = _gutter(ylab, rows, lw, ascii)
     for r in range(rows):
@@ -281,7 +292,7 @@ def lineplot(
             body = "".join("*" if g else " " for g in grid[r])
         else:
             body = "".join(chr(0x2800 + g) if g else " " for g in grid[r])
-        lines[r].append(body, style=color)
+        lines[r].append(body, style=style)
     xlabels = xlabels or [str(i) for i in range(n)]
     pad = " " * (lw + 1)
     lines.append(Text(pad + ("+" if ascii else "└") + ("-" if ascii else "─") * cols, style=AXIS))
