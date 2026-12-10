@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 (2026-12-10)
 
 - Spaghetti plots: at one place, the members of an ensemble are drawn as a thin line each,
   with their mean in bold, in the terminal and as PNG. `--plot spaghetti` does the same for
