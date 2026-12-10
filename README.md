@@ -5,44 +5,26 @@
 
 **See what's inside a NetCDF, Zarr, GRIB or HDF5 file in seconds, without leaving the terminal.**
 
-The usual tools each cover part of a first look. ncgaze puts it all in one command that
-works in any shell, including over SSH on an HPC login node.
+![ncgaze -i: zoom in, step through days, jump to a date, switch variable](docs/media/interactive.gif)
 
-| | `ncdump` / NCO | CDO | ncview | Panoply | xarray | **ncgaze** |
-|---|:-:|:-:|:-:|:-:|:-:|:-:|
-| Works over plain SSH, no display | ✓ | ✓ | – | – | ~ | ✓ |
-| Coordinate ranges and decoded dates at a glance | – | ✓ | ~ | ~ | ✓ | ✓ |
-| Statistics per variable | ~ | ✓ | ~ | – | ✓ | ✓ |
-| Plots | – | – | ✓ | ✓ | ✓ | ✓ |
-| Select by coordinate value | ✓ | ✓ | – | – | ✓ | ✓ |
-| No code to write | ✓ | ✓ | ✓ | ✓ | – | ✓ |
-| Built-in MCP server for AI assistants | – | – | – | – | – | ✓ |
+```
+uvx ncgaze data.nc          # try it now: nothing to install
+```
 
-✓ yes, ~ partly, – no. ncview and Panoply are graphical: they need X forwarding or a copy of
-the file on your desktop, and show coordinates and the data range only for the slice on
-screen. NCO computes statistics one operator at a time (`ncwa`, `ncap2`). xarray's text
-summary works in a terminal, but its plots need a display or a notebook, and every look
-means writing code.
-
-![overview](docs/media/overview.gif)
-
-## Why ncgaze
-
-- **The whole picture in one command.** Dimensions with decoded dates, ranges and spacing.
-  Variables with units and descriptions. With `-s`, min, max, mean, std and % missing.
-- **Plots without a GUI.** Colour maps, line plots and histograms drawn with Unicode blocks
-  and braille. They work over SSH and fall back to ASCII when output is piped.
+- **The whole file at a glance.** Dimensions with decoded dates, ranges and spacing,
+  variables with units and descriptions, and with `-s`, statistics for every variable.
+- **Maps and plots in the terminal.** Colour maps, line plots and histograms that work over
+  SSH on an HPC login node, with no display.
+- **Explore with the keyboard.** `-i` pans, zooms and steps through time. Each frame reads
+  only what is on screen, so a large file stays fast.
 - **Select by meaning, not index.** `--sel time=2023-07-15`, `--sel lat=20..75`,
   `--sel station="Cedar Creek"`.
-- **NetCDF, Zarr, GRIB and HDF5 alike.** Zarr v2 and v3 stores open the same way, with
-  fill values, scale and offset applied, from a local directory or from `s3://`, `gs://` and
-  `https://`. GRIB 1 and 2 files open with decoded times, levels and coordinates, and plain
-  HDF5 files (from h5py or instrument software) open too.
-- **Your coding agent can see your data.** With `ncgaze mcp`, Claude Code, GitHub Copilot
-  and other MCP clients open NetCDF, Zarr, GRIB and HDF5 files, compute exact statistics and look at real
-  plots, without writing analysis code. Change a model, rerun it, and have the agent check
-  the output, maps included. It works with a local model through Ollama too.
-- **Scriptable.** `--json` prints the overview for pipelines (strict JSON: NaN becomes `null`).
+- **NetCDF, Zarr, GRIB and HDF5,** local or in the cloud (`s3://`, `gs://`, `https://`,
+  OPeNDAP).
+- **Your coding agent can see your data.** `ncgaze mcp` gives Claude Code, Copilot and other
+  MCP clients the same tools, real plots included.
+
+![ncgaze demo.nc -s: the overview of a file, with statistics](docs/media/overview.gif)
 
 ## Install
 
@@ -73,11 +55,42 @@ from numcodecs, a zarr dependency.)
 ncgaze data.nc                      # overview: dimensions, coordinates, variables, attributes
 ncgaze data.nc -s                   # ... plus min / max / mean / std / % missing per variable
 ncgaze data.nc tas                  # one variable in detail, plus a colour map
+ncgaze data.nc tas -i               # explore it full-screen: pan, zoom, step through time
 ncgaze store.zarr                   # Zarr v2 and v3 stores work the same way
 ncgaze s3://bucket/store.zarr       # ... also in the cloud (s3://, gs://, https://)
 ncgaze data.nc --json               # the overview as JSON, for scripts
 ncgaze mcp                          # tools for Claude Code, Copilot, ... (optional)
 ```
+
+`--json` output is strict JSON (NaN becomes `null`), ready for `jq` and scripts.
+
+## Interactive maps
+
+`-i` opens a map full-screen to explore with the keyboard. The main keys are listed under the
+status bar, and `?` shows them all.
+
+```
+ncgaze era5.nc t2m -i
+ncgaze heads.nc head -i --sel time=2001-07-01    # start on a given day
+```
+
+| key | action |
+|---|---|
+| arrows, `w` `a` `s` `d` | pan |
+| `+` `-` | zoom in, out |
+| `[` `]`, `{` `}` | previous or next layer (time, level, ensemble member), or ten at a time |
+| `Tab` | choose which dimension `[` `]` step through |
+| `g` | go to a value of that dimension: a date, a level, or `#12` for the 12th |
+| `v` | show another variable (keeps the day, level and zoom when they apply) |
+| `f` | freeze the colour scale at what is shown, or free it (frozen by default, so layers compare like with like) |
+| `c`, `r` | next colour map; robust colour scale (2nd to 98th percentile) |
+| `p` | save what is shown as a PNG (needs the `png` extra) |
+| `0` | back to the whole map |
+| `?`, `q` | help, quit |
+
+Each frame reads only what is on screen: zoomed out, a thinned whole map; zoomed in, a
+small region at full resolution. Large files stay responsive, and zooming shows real detail.
+Maps of mesh nodes zoom by region and always use every node.
 
 ## What it shows
 
@@ -131,33 +144,6 @@ ncgaze mcp                          # tools for Claude Code, Copilot, ... (optio
 
 ![series](docs/media/series.gif)
 
-## Interactive maps
-
-`-i` opens a map full-screen to explore with the keyboard:
-
-```
-ncgaze era5.nc t2m -i
-ncgaze heads.nc head -i --sel time=2001-07-01    # start on a given day
-```
-
-| key | action |
-|---|---|
-| arrows, `w` `a` `s` `d` | pan |
-| `+` `-` | zoom in, out |
-| `[` `]`, `{` `}` | previous or next layer (time, level, ensemble member), or ten at a time |
-| `Tab` | choose which dimension `[` `]` step through |
-| `g` | go to a value of that dimension: a date, a level, or `#12` for the 12th |
-| `v` | show another variable (keeps the day, level and zoom when they apply) |
-| `f` | freeze the colour scale at what is shown, or free it (frozen by default, so layers compare like with like) |
-| `c`, `r` | next colour map; robust colour scale (2nd to 98th percentile) |
-| `p` | save what is shown as a PNG |
-| `0` | back to the whole map |
-| `?`, `q` | help, quit |
-
-Each frame reads only what is on screen: zoomed out, a thinned whole map; zoomed in, a
-small region at full resolution. Large files stay responsive, and zooming shows real detail.
-Maps of mesh nodes zoom by region and always use every node.
-
 ## Plot options
 
 | option | effect |
@@ -180,27 +166,7 @@ masking and unpacking follow netCDF4-python. Without dimension names, arrays get
 
 ![zarr](docs/media/zarr.gif)
 
-## GRIB and HDF5
-
-GRIB files (editions 1 and 2) open through cfgrib and ecCodes, which map their messages to
-dimensions such as time, step, level, latitude and longitude, with CF attributes. A `.grib`,
-`.grb` or `.grib2` name is not needed: ncgaze recognises the format by its first bytes.
-
-```
-ncgaze gfs.t00z.pgrb2.0p25.f006                  # overview, one group per kind of level
-ncgaze forecast.grib2 isobaricInhPa/t --sel isobaricInhPa=500
-```
-
-Forecast files often mix kinds of levels (surface, 2 m and 10 m above ground, pressure
-levels) that do not fit together as one set of arrays. ncgaze splits them into groups named
-after the level, such as `heightAboveGround_2` and `isobaricInhPa`, and never leaves a field
-out. cfgrib usually writes an index file next to the GRIB file; ncgaze builds it in memory, so
-it never writes into your data folders.
-
-HDF5 files open through the NetCDF library. Files written by NetCDF itself look like any
-NetCDF-4 file. Files written by other software (h5py, instruments, NASA products) have no
-named dimensions, so they are numbered `phony_dim_0`, `phony_dim_1`, …: select along them
-by index.
+### In the cloud, and OPeNDAP
 
 With the `remote` extra, ncgaze reads public Zarr stores in the cloud, read-only and
 anonymously:
@@ -229,6 +195,28 @@ netCDF4: the PyPI wheels and the conda-forge build both include DAP2 and DAP4. T
 limits on statistics apply. ncgaze asks for data in requests of at most 4 MB and retries a
 refused request, because some servers cut off large responses and libnetcdf then returns
 wrong values without an error (NOAA PSL's THREDDS does this above about 10 MB).
+
+## GRIB and HDF5
+
+GRIB files (editions 1 and 2) open through cfgrib and ecCodes, which map their messages to
+dimensions such as time, step, level, latitude and longitude, with CF attributes. A `.grib`,
+`.grb` or `.grib2` name is not needed: ncgaze recognises the format by its first bytes.
+
+```
+ncgaze gfs.t00z.pgrb2.0p25.f006                  # overview, one group per kind of level
+ncgaze forecast.grib2 isobaricInhPa/t --sel isobaricInhPa=500
+```
+
+Forecast files often mix kinds of levels (surface, 2 m and 10 m above ground, pressure
+levels) that do not fit together as one set of arrays. ncgaze splits them into groups named
+after the level, such as `heightAboveGround_2` and `isobaricInhPa`, and never leaves a field
+out. cfgrib usually writes an index file next to the GRIB file; ncgaze builds it in memory, so
+it never writes into your data folders.
+
+HDF5 files open through the NetCDF library. Files written by NetCDF itself look like any
+NetCDF-4 file. Files written by other software (h5py, instruments, NASA products) have no
+named dimensions, so they are numbered `phony_dim_0`, `phony_dim_1`, …: select along them
+by index.
 
 ## Claude Code, Copilot and other MCP clients: `ncgaze mcp`
 
@@ -312,6 +300,26 @@ Small local models are much weaker at choosing tools than hosted ones, and Claud
 prompt is slow to process without a GPU. In a test on a CPU, Claude Code on `qwen3:8b` called
 the ncgaze tools and reported their numbers correctly, but took 11 minutes and answered about
 the wrong variable. Use the largest model your hardware runs comfortably.
+
+## How it compares
+
+| | `ncdump` / NCO | CDO | ncview | Panoply | xarray | **ncgaze** |
+|---|:-:|:-:|:-:|:-:|:-:|:-:|
+| Works over plain SSH, no display | ✓ | ✓ | – | – | ~ | ✓ |
+| Coordinate ranges and decoded dates at a glance | – | ✓ | ~ | ~ | ✓ | ✓ |
+| Statistics per variable | ~ | ✓ | ~ | – | ✓ | ✓ |
+| Plots | – | – | ✓ | ✓ | ✓ | ✓ |
+| Select by coordinate value | ✓ | ✓ | – | – | ✓ | ✓ |
+| Pan, zoom and step through time interactively | – | – | ✓ | ✓ | ~ | ✓ |
+| Reads GRIB | – | ✓ | – | ✓ | ~ | ✓ |
+| No code to write | ✓ | ✓ | ✓ | ✓ | – | ✓ |
+| Built-in MCP server for AI assistants | – | – | – | – | – | ✓ |
+
+✓ yes, ~ partly, – no. ncview and Panoply are graphical: they need X forwarding or a copy of
+the file on your desktop, and show coordinates and the data range only for the slice on
+screen. NCO computes statistics one operator at a time (`ncwa`, `ncap2`). xarray's text
+summary works in a terminal, but its plots need a display or a notebook, and every look
+means writing code.
 
 ## Develop
 
