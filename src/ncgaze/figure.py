@@ -263,6 +263,9 @@ def _points(fig, ax, plan, o: PlotOptions, quantity: str) -> None:
         linewidths=0,
         rasterized=True,
     )
+    if o.bbox is not None:  # zoomed in (interactive maps): only that region
+        ax.set_xlim(o.bbox[0], o.bbox[1])
+        ax.set_ylim(o.bbox[2], o.bbox[3])
     if geographic and ok.any():  # a degree of latitude as tall as a degree of longitude is wide
         ax.set_aspect(1 / max(0.05, np.cos(np.deg2rad(np.nanmean(y[ok])))))
     else:
