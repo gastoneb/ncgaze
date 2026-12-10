@@ -384,7 +384,7 @@ def test_ordinals():
 def test_mesh_nodes_are_drawn_as_a_map(tmp_path, capsys):
     path = make_points(str(tmp_path / "nodes.nc"))
     code, out, _ = run(capsys, path, "head", "-P", "--ascii", "--width", "70", "--height", "12")
-    assert code == 0 and "map of 3,000 node points  y: y [m]  x: x [m]" in out
+    assert code == 0 and "map of 3,000 points along node  y: y [m]  x: x [m]" in out
     assert "time chosen automatically" in out
     assert max(len(line) for line in out.splitlines() if "|" in line) <= 70
     # The field rises to the east: the right half of the map is darker in the ramp.
@@ -402,7 +402,7 @@ def test_mesh_nodes_are_drawn_as_a_map(tmp_path, capsys):
     code, out, _ = run(capsys, few, "head", "--isel", "time=0", "-P", "--ascii")
     assert code == 0 and "along node" in out
     code, out, _ = run(capsys, few, "head", "--isel", "time=0", "-P", "--plot", "map")
-    assert code == 0 and "map of 50 node points" in out
+    assert code == 0 and "map of 50 points along node" in out
 
 
 def test_reads_across_the_chunking_get_a_note(tmp_path, capsys, monkeypatch):

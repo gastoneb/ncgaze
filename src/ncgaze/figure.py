@@ -49,6 +49,8 @@ def render(group, var, o: PlotOptions) -> tuple[bytes, str]:
     plan = prepare(group, var, o)
     if plan.mode == "value":
         raise NcGazeError("the selection is a single value; nothing to plot")
+    if not plan.data.size:
+        raise NcGazeError("the selection has no values; nothing to plot")
 
     name = str(attr(var, "long_name", "") or var.name)
     quantity = name + (f" [{plan.units}]" if plan.units else "")

@@ -254,6 +254,9 @@ def show(console: Console, group, var, o: PlotOptions) -> None:
                     style="dim",
                 )
             )
+    if not data.size:
+        console.print(Text("(nothing to plot: the selection has no values)", style="yellow"))
+        return
     width = o.width or console.width
     height = o.height or max(8, console.height - 7)
     ascii = o.ascii or console.color_system is None or console.no_color
@@ -333,7 +336,7 @@ def show(console: Console, group, var, o: PlotOptions) -> None:
 def _show_points(console, var, plan: Plan, o: PlotOptions, title, width, height, ascii):
     dim = var.dimensions[plan.kept[0]]
     n = int(np.isfinite(plan.data).sum())
-    title.append(f"  map of {n:,} {dim} points  {point_axis_title(plan)}", style="dim")
+    title.append(f"  map of {n:,} points along {dim}  {point_axis_title(plan)}", style="dim")
     console.print(title)
     if not n:
         console.print(Text("(all values in this slice are missing)", style="yellow"))

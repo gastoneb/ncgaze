@@ -3,7 +3,7 @@
 [![PyPI](https://img.shields.io/pypi/v/ncgaze)](https://pypi.org/project/ncgaze/)
 [![CI](https://github.com/gastoneb/ncgaze/actions/workflows/ci.yml/badge.svg)](https://github.com/gastoneb/ncgaze/actions/workflows/ci.yml)
 
-**See what's inside a NetCDF or Zarr file in seconds, without leaving the terminal.**
+**See what's inside a NetCDF, Zarr, GRIB or HDF5 file in seconds, without leaving the terminal.**
 
 The usual tools each cover part of a first look. ncgaze puts it all in one command that
 works in any shell, including over SSH on an HPC login node.
@@ -34,10 +34,12 @@ means writing code.
   and braille. They work over SSH and fall back to ASCII when output is piped.
 - **Select by meaning, not index.** `--sel time=2023-07-15`, `--sel lat=20..75`,
   `--sel station="Cedar Creek"`.
-- **NetCDF and Zarr alike.** Zarr v2 and v3 stores open the same way, with fill values,
-  scale and offset applied, from a local directory or from `s3://`, `gs://` and `https://`.
+- **NetCDF, Zarr, GRIB and HDF5 alike.** Zarr v2 and v3 stores open the same way, with
+  fill values, scale and offset applied, from a local directory or from `s3://`, `gs://` and
+  `https://`. GRIB 1 and 2 files open with decoded times, levels and coordinates, and plain
+  HDF5 files (from h5py or instrument software) open too.
 - **Your coding agent can see your data.** With `ncgaze mcp`, Claude Code, GitHub Copilot
-  and other MCP clients open NetCDF and Zarr files, compute exact statistics and look at real
+  and other MCP clients open NetCDF, Zarr, GRIB and HDF5 files, compute exact statistics and look at real
   plots, without writing analysis code. Change a model, rerun it, and have the agent check
   the output, maps included. It works with a local model through Ollama too.
 - **Scriptable.** `--json` prints the overview for pipelines (strict JSON: NaN becomes `null`).
@@ -58,7 +60,7 @@ Or install the `ncgaze` command:
 uv tool install ncgaze       # or: pipx install ncgaze, or: pip install ncgaze
 ```
 
-No compiler or system NetCDF library is needed: the netCDF4 wheels include them. ncgaze
+No compiler or system library is needed: the netCDF4 and ecCodes wheels include them. ncgaze
 runs on Linux, macOS and Windows with Python 3.10 or newer. Optional extras add Zarr
 stores (`zarr`), Zarr stores in the cloud (`remote`, Python 3.11 or newer), the MCP server
 (`mcp`) and PNG output (`png`): for example `uv tool install 'ncgaze[zarr,mcp]'`, or
@@ -150,6 +152,28 @@ masking and unpacking follow netCDF4-python. Without dimension names, arrays get
 `<name>_dim_<i>`.
 
 ![zarr](docs/media/zarr.gif)
+
+## GRIB and HDF5
+
+GRIB files (editions 1 and 2) open through cfgrib and ecCodes, which map their messages to
+dimensions such as time, step, level, latitude and longitude, with CF attributes. A `.grib`,
+`.grb` or `.grib2` name is not needed: ncgaze recognises the format by its first bytes.
+
+```
+ncgaze gfs.t00z.pgrb2.0p25.f006                  # overview, one group per kind of level
+ncgaze forecast.grib2 isobaricInhPa/t --sel isobaricInhPa=500
+```
+
+Forecast files often mix kinds of levels (surface, 2 m and 10 m above ground, pressure
+levels) that do not fit together as one set of arrays. ncgaze splits them into groups named
+after the level, such as `heightAboveGround_2` and `isobaricInhPa`, and never leaves a field
+out. cfgrib usually writes an index file next to the GRIB file; ncgaze builds it in memory, so
+it never writes into your data folders.
+
+HDF5 files open through the NetCDF library. Files written by NetCDF itself look like any
+NetCDF-4 file. Files written by other software (h5py, instruments, NASA products) have no
+named dimensions, so they are numbered `phony_dim_0`, `phony_dim_1`, …: select along them
+by index.
 
 With the `remote` extra, ncgaze reads public Zarr stores in the cloud, read-only and
 anonymously:

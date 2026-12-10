@@ -25,8 +25,10 @@ from .tools import Result, Toolbox
 from .zarrstore import is_url, open_dataset
 
 INSTRUCTIONS = """\
-ncgaze reads NetCDF files, Zarr stores (local or s3://, gs://, https://) and OPeNDAP URLs
-(read-only), computes exact numbers from them and draws plots you can look at.
+ncgaze reads NetCDF, GRIB and HDF5 files, Zarr stores (local or s3://, gs://, https://) and
+OPeNDAP URLs (read-only), computes exact numbers from them and draws plots you can look at.
+GRIB files that mix kinds of levels are split into groups (variable paths like
+"isobaricInhPa/t"); plain HDF5 files have numbered dimensions (phony_dim_0, ...).
 Call `overview` first to learn a file's dimensions, coordinate ranges and variables. Take every
 number you report from a tool result instead of estimating, and give units. If the file cannot
 answer a question, say so.
@@ -40,7 +42,8 @@ Use isel for integer indices: isel="time=-1"."""
 
 PATH = {
     "type": "string",
-    "description": "Path to a NetCDF file or a local Zarr store directory, or the URL of a "
+    "description": "Path to a NetCDF, GRIB or HDF5 file or a local Zarr store directory, or "
+    "the URL of a "
     "remote Zarr store (s3://, gs://, https://) or an OPeNDAP dataset. Relative paths are "
     "resolved against the server's working directory.",
 }
@@ -151,7 +154,7 @@ def build_server(files: Files):
         "ncgaze",
         version=__version__,
         instructions=INSTRUCTIONS,
-        description="Inspect NetCDF and Zarr data: structure, exact statistics, plots",
+        description="Inspect NetCDF, Zarr, GRIB and HDF5 data: structure, exact statistics, plots",
         on_list_tools=on_list_tools,
         on_call_tool=on_call_tool,
     )

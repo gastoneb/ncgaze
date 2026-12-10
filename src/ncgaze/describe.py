@@ -129,6 +129,9 @@ def dtype_name(var) -> str:
     if dt is str:
         return "string"
     name = dt.name if isinstance(dt, np.dtype) else str(dt)
+    if isinstance(dt, np.dtype) and dt.names:  # an HDF5 or NetCDF-4 compound type
+        fields = ", ".join(f"{n} {dt.fields[n][0].name}" for n in dt.names)
+        return f"compound ({fields})"
     if isinstance(dt, np.dtype) and dt.kind == "S" and dt.itemsize == 1:
         name = "char"
     if "scale_factor" in var.ncattrs() or "add_offset" in var.ncattrs():
@@ -278,10 +281,20 @@ def _size(path: str) -> int | None:
 
 
 def describe_file(path: str, ds, group, stats: bool = False) -> dict:
+    fmt, disk = getattr(ds, "data_model", None), getattr(ds, "disk_format", None)
+    if fmt == "NETCDF4" and plain_hdf5(ds):
+        fmt, disk = "HDF5", None
     return {
         "file": path if "://" in path else os.path.abspath(path),
         "size_bytes": _size(path),
-        "format": getattr(ds, "data_model", None),
-        "disk_format": getattr(ds, "disk_format", None),
+        "format": fmt,
+        "disk_format": disk,
         "root": describe_group(group, stats),
     }
+
+
+def plain_hdf5(ds) -> bool:
+    """Whether an HDF5 file was written by something other than the NetCDF library (h5py,
+    instrument software): its datasets have no dimension scales, so libnetcdf numbers them
+    phony_dim_0, phony_dim_1, ..."""
+    return any(d.startswith("phony_dim_") for g in walk(ds) for d in g.dimensions)
