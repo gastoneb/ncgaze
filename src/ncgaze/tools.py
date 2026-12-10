@@ -33,7 +33,7 @@ from .coords import (
 )
 from .describe import classify, coord_summary, describe_file, describe_variable, find_variable
 from .selection import LISTENERS, announce, build_index, parse_assignments, read, slice_len
-from .view import PlotOptions, show
+from .view import PlotOptions, prepare, show
 
 MAX_READ = 50_000_000  # values a tool may read for one exact computation
 MAX_POINTS = 500  # values a tool may return to the model
@@ -187,10 +187,12 @@ TOOLS = [
             "variable": VARIABLE,
             "kind": {
                 "type": "string",
-                "enum": ["auto", "map", "line", "hist"],
+                "enum": ["auto", "map", "line", "spaghetti", "hist"],
                 "description": (
-                    "Plot type (default auto: line for 1-D, map for 2-D, and a map of points "
-                    "for mesh nodes or cells with x/y or latitude/longitude coordinates)."
+                    "Plot type (default auto: line for 1-D, map for 2-D, a map of points "
+                    "for mesh nodes or cells with x/y or latitude/longitude coordinates, and "
+                    "spaghetti, one line per member and their mean, for ensemble members by "
+                    "one other dimension)."
                 ),
             },
             "sel": SEL,
@@ -289,10 +291,10 @@ def _weighted_mean_std(data: np.ndarray, w: np.ndarray, axis):
     return mean.squeeze(axis), np.sqrt(var).squeeze(axis)
 
 
-def ascii_plot(group, var, opts: PlotOptions) -> str:
+def ascii_plot(group, var, opts: PlotOptions, plan=None) -> str:
     out = io.StringIO()
     console = Console(file=out, width=100, height=40, color_system=None, highlight=False)
-    show(console, group, var, PlotOptions(**{**opts.__dict__, "ascii": True}))
+    show(console, group, var, PlotOptions(**{**opts.__dict__, "ascii": True}), plan)
     return out.getvalue().rstrip()
 
 
@@ -724,7 +726,8 @@ class Toolbox:
             sel=_assignments(sel),
             isel=_assignments(isel),
         )
-        png, caption = render(group, var, opts)
+        plan = prepare(group, var, opts) if is_numeric(var) else None
+        png, caption = render(group, var, opts, plan)
         try:  # exclusive create: a file that appeared while rendering is not replaced either
             with open(path, "wb" if overwrite else "xb") as f:
                 f.write(png)
@@ -732,5 +735,5 @@ class Toolbox:
             raise NcGazeError(_exists_message(path)) from None
         text = f"{caption}\nPNG saved to {path}"
         if ascii:
-            text += "\n\n" + ascii_plot(group, var, opts)
+            text += "\n\n" + ascii_plot(group, var, opts, plan)
         return Result(text, False, png)

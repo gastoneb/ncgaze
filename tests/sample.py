@@ -204,3 +204,35 @@ def make_grib(path: str) -> str:
                 eccodes.codes_write(h, f)
                 eccodes.codes_release(h)
     return path
+
+
+def make_ensemble(path: str, members: int = 12, times: int = 40) -> str:
+    """A forecast: members that start together and drift apart, on a small grid. The member
+    dimension is named "run", and is an ensemble only by its coordinate's standard_name.
+    Member 3 is missing throughout and member 5 stops halfway."""
+    rng = np.random.default_rng(1)
+    with netCDF4.Dataset(path, "w") as ds:
+        for name, n in (("time", times), ("run", members), ("lat", 3), ("lon", 4)):
+            ds.createDimension(name, n)
+        t = ds.createVariable("time", "f8", ("time",))
+        t.units, t.standard_name = "hours since 2024-03-01", "time"
+        t[:] = np.arange(times) * 6.0
+        r = ds.createVariable("run", "i4", ("run",))
+        r.standard_name, r[:] = "realization", np.arange(members)
+        for name, values, units in (
+            ("lat", [40.0, 45.0, 50.0], "degrees_north"),
+            ("lon", [0.0, 5.0, 10.0, 15.0], "degrees_east"),
+        ):
+            v = ds.createVariable(name, "f4", (name,))
+            v.units, v[:] = units, values
+        tas = ds.createVariable("tas", "f4", ("time", "run", "lat", "lon"), fill_value=-999.0)
+        tas.units, tas.long_name = "K", "2 m temperature"
+        days = np.arange(times) / 4
+        drift = np.cumsum(rng.normal(0, 0.45, (times, members)), axis=0)
+        drift[0] = 0
+        series = 278 + 4 * np.sin(2 * np.pi * (days - 0.25))[:, None] + 0.3 * days[:, None] + drift
+        series[:, 3] = np.nan
+        series[times // 2 :, 5] = np.nan
+        grid = series[:, :, None, None] - np.arange(3)[:, None] + np.arange(4) * 0.5
+        tas[:] = np.ma.masked_invalid(grid)
+    return path

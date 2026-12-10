@@ -24,7 +24,7 @@ from .coords import (
     is_time,
     ordinal,
 )
-from .view import PlotOptions, geo_note, map_axes, prepare, scale, selection_text
+from .view import Plan, PlotOptions, geo_note, map_axes, prepare, scale, selection_text, spaghetti
 
 MPL_CMAPS = {"viridis": "viridis", "rdbu": "RdBu_r", "blues": "Blues", "gray": "gray"}
 MISSING = "#d0d0d0"
@@ -41,12 +41,14 @@ def _matplotlib():
     return Figure
 
 
-def render(group, var, o: PlotOptions) -> tuple[bytes, str]:
-    """Draw the selection as a PNG. Returns (png bytes, one-line caption)."""
+def render(group, var, o: PlotOptions, plan: Plan | None = None) -> tuple[bytes, str]:
+    """Draw the selection (or a Plan of it, already read) as a PNG.
+
+    Returns (png bytes, one-line caption)."""
     Figure = _matplotlib()
     if not is_numeric(var):
         raise NcGazeError(f"{var.name!r} is not numeric; nothing to plot")
-    plan = prepare(group, var, o)
+    plan = plan or prepare(group, var, o)
     if plan.mode == "value":
         raise NcGazeError("the selection is a single value; nothing to plot")
     if not plan.data.size:
@@ -71,6 +73,8 @@ def render(group, var, o: PlotOptions) -> tuple[bytes, str]:
         ax.set_ylabel("count")
     elif plan.mode == "line":
         _line(ax, group, var, plan, quantity)
+    elif plan.mode == "spaghetti":
+        _spaghetti(ax, group, var, plan, quantity)
     elif plan.points is not None:
         _points(fig, ax, plan, o, quantity)
     else:
@@ -176,21 +180,30 @@ def _dates(group, var, dim_index: int, used):
         return None
 
 
-def _line(ax, group, var, plan, quantity: str) -> None:
-    labels, _, numeric, plain_numbers, title = _axis_info(group, var, plan.kept[0], plan.used)
-    n = len(labels)
-    style = dict(color="#1f6fb2", linewidth=2.2, marker="o" if n <= 40 else None, markersize=5)
-    dates = _dates(group, var, plan.kept[0], plan.used)
+def _draw_lines(ax, group, var, plan, draw) -> None:
+    """draw(x) the series against their dimension's dates, numbers or positions."""
+    labels, _, numeric, plain_numbers, title = _axis_info(group, var, plan.kept[-1], plan.used)
+    dates = _dates(group, var, plan.kept[-1], plan.used)
     if dates is not None:
         from matplotlib.dates import AutoDateLocator, ConciseDateFormatter
 
-        ax.plot(dates, plan.data, **style)
+        draw(dates)
         locator = AutoDateLocator()
         ax.xaxis.set_major_locator(locator)
         ax.xaxis.set_major_formatter(ConciseDateFormatter(locator))
     elif plain_numbers:
-        ax.plot(numeric, plan.data, **style)
-    elif numeric is None and n <= 60:  # named categories such as stations: bars
+        draw(numeric)
+    else:
+        draw(np.arange(len(labels)))
+        ax.set_xticks(*_ticks(None, labels, False))
+    ax.set_xlabel(title)
+
+
+def _line(ax, group, var, plan, quantity: str) -> None:
+    labels, _, numeric, _, title = _axis_info(group, var, plan.kept[0], plan.used)
+    n = len(labels)
+    style = dict(color="#1f6fb2", linewidth=2.2, marker="o" if n <= 40 else None, markersize=5)
+    if numeric is None and n <= 60:  # named categories such as stations: bars
         ax.bar(np.arange(n), plan.data, color="#3e7cb1")
         ax.set_xticks(
             np.arange(n),
@@ -198,10 +211,30 @@ def _line(ax, group, var, plan, quantity: str) -> None:
             rotation=0 if max(map(len, labels)) <= 12 else 30,
             ha="center" if max(map(len, labels)) <= 12 else "right",
         )
+        ax.set_xlabel(title)
     else:
-        ax.plot(np.arange(n), plan.data, **style)
-        ax.set_xticks(*_ticks(None, labels, False))
-    ax.set_xlabel(title)
+        _draw_lines(ax, group, var, plan, lambda x: ax.plot(x, plan.data, **style))
+    ax.set_ylabel(quantity)
+    ax.grid(alpha=0.3)
+    ax.margins(x=0.01)
+
+
+def _spaghetti(ax, group, var, plan, quantity: str) -> None:
+    """Every ensemble member as a thin grey line, and their mean as a thick one."""
+    members, mean, what, gaps = spaghetti(group, var, plan)
+    alpha = float(np.clip(12 / max(1, len(members)), 0.25, 0.9))  # fainter when there are more
+
+    def draw(x) -> None:
+        for k, member in enumerate(members):
+            ax.plot(x, member, color="#7d8894", lw=0.9, alpha=alpha, label=None if k else what)
+        if len(members) > 1:
+            ax.plot(x, mean, color="#1f6fb2", lw=2.6, label=f"mean {gaps}".rstrip())
+
+    _draw_lines(ax, group, var, plan, draw)
+    if len(members):
+        key = ax.legend(loc="best", frameon=False, fontsize=9)
+        for handle in key.get_lines():
+            handle.set_alpha(1)
     ax.set_ylabel(quantity)
     ax.grid(alpha=0.3)
     ax.margins(x=0.01)

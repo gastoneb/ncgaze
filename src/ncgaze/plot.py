@@ -6,6 +6,8 @@ true colour to whatever the terminal supports.
 
 from __future__ import annotations
 
+from itertools import groupby
+
 import numpy as np
 from rich.color import Color
 from rich.style import Style
@@ -47,6 +49,7 @@ RAMP = ".:-=+*#%@"  # ASCII shading, low -> high
 EIGHTHS = " ▏▎▍▌▋▊▉█"
 BRAILLE_BITS = ((0x01, 0x02, 0x04, 0x40), (0x08, 0x10, 0x20, 0x80))  # [subcol][subrow]
 AXIS = "dim"
+BEHIND = "cyan"  # ensemble members, behind their mean
 
 
 def colormap(name: str, n: int = LEVELS) -> np.ndarray:
@@ -217,6 +220,53 @@ def colorbar(
     return [bar, Text(" " * indent + labels, style=AXIS)]
 
 
+def _trace(y: np.ndarray, X: int, Y: int, ymin: float, ymax: float) -> np.ndarray:
+    """The dots of a series on a Y x X grid, row 0 at the top."""
+    n = y.size
+    if n >= X:  # several samples per dot column: draw the min-max envelope
+        edges = np.arange(X) * n // X
+        lo, hi = np.fmin.reduceat(y, edges), np.fmax.reduceat(y, edges)
+    else:  # fewer samples than columns: interpolate between them
+        vals = np.interp(np.linspace(0, n - 1, X), np.arange(n), y) if n > 1 else np.full(X, y[0])
+        lo = hi = vals
+
+    def to_row(v: float) -> int:
+        return round((ymax - v) / (ymax - ymin) * (Y - 1))
+
+    dots = np.zeros((Y, X), dtype=bool)
+    prev = None
+    for x in range(X):
+        if not np.isfinite(lo[x]):
+            prev = None
+            continue
+        top, bot = to_row(hi[x]), to_row(lo[x])
+        dtop, dbot = top, bot
+        if prev is not None:  # join to the previous column
+            dtop, dbot = min(top, prev[1]), max(bot, prev[0])
+        prev = (top, bot)
+        dots[dtop : dbot + 1, x] = True
+    return dots
+
+
+def _thicken(dots: np.ndarray) -> np.ndarray:
+    """Draw with a 2x2-dot brush: each dot also fills the next row and column."""
+    out = dots
+    for _ in range(2):
+        wide = out.copy()
+        wide[1:] |= out[:-1]
+        wide[-2] |= out[-1]  # the last row thickens inwards
+        out = wide.T
+    return out
+
+
+def _braille(dots: np.ndarray, rows: int, cols: int) -> np.ndarray:
+    """Each character's braille bits, from the dots (4 rows x 2 columns a character)."""
+    grid = np.zeros((rows, cols), dtype=int)
+    for r, x in np.argwhere(dots):
+        grid[r // 4, x // 2] |= BRAILLE_BITS[x % 2][r % 4]
+    return grid
+
+
 def lineplot(
     y: np.ndarray,
     *,
@@ -225,18 +275,22 @@ def lineplot(
     ascii: bool = False,
     xlabels: list[str] | None = None,
     style: str = "bold",
+    behind: np.ndarray | None = None,
 ) -> list[Text]:
     """A line plot of a 1-D series against its index (labelled with xlabels).
 
     The line is drawn two braille dots thick, in the terminal's own text colour, so it stands
-    out on light and dark backgrounds alike: one-dot braille lines are faint.
+    out on light and dark backgrounds alike: one-dot braille lines are faint. `behind` holds
+    more series, one per row, drawn thin and in colour behind it (ensemble members).
     """
     y = np.asarray(y, dtype=float).ravel()
     n = y.size
-    finite = np.isfinite(y)
-    if not finite.any():
+    others = np.empty((0, n)) if behind is None else np.asarray(behind, dtype=float)
+    values = np.concatenate([y, others.ravel()])
+    values = values[np.isfinite(values)]
+    if not values.size:
         return [Text("(all values are missing)", style="yellow")]
-    ymin, ymax = float(y[finite].min()), float(y[finite].max())
+    ymin, ymax = float(values.min()), float(values.max())
     if ymax == ymin:
         pad = abs(ymin) * 0.05 or 1.0
         ymin, ymax = ymin - pad, ymax + pad
@@ -249,50 +303,27 @@ def lineplot(
     }
     lw = max(len(s) for s in ylab.values())
     cols = max(10, max_width - lw - 2)
-    cx, cy = (1, 1) if ascii else (2, 4)
-    X, Y = cols * cx, rows * cy
+    X, Y = (cols, rows) if ascii else (cols * 2, rows * 4)
 
-    if n >= X:  # several samples per dot column: draw the min-max envelope
-        edges = np.arange(X + 1) * n // X
-        lo, hi = np.full(X, np.nan), np.full(X, np.nan)
-        for x in range(X):
-            seg = y[edges[x] : edges[x + 1]]
-            seg = seg[np.isfinite(seg)]
-            if seg.size:
-                lo[x], hi[x] = seg.min(), seg.max()
-    else:  # fewer samples than columns: interpolate between them
-        vals = np.interp(np.linspace(0, n - 1, X), np.arange(n), y) if n > 1 else np.full(X, y[0])
-        lo = hi = vals
-
-    def to_row(v: float) -> int:
-        return round((ymax - v) / (ymax - ymin) * (Y - 1))
-
-    grid = np.zeros((rows, cols), dtype=int)
-    prev = None
-    for x in range(X):
-        if not np.isfinite(lo[x]):
-            prev = None
-            continue
-        top, bot = to_row(hi[x]), to_row(lo[x])
-        dtop, dbot = top, bot
-        if prev is not None:  # join to the previous column
-            dtop, dbot = min(top, prev[1]), max(bot, prev[0])
-        prev = (top, bot)
-        for r in range(dtop, dbot + 1):
-            if ascii:
-                grid[r, x] = 1
-                continue
-            for rr in (r, r + 1) if r + 1 < Y else (r - 1, r):  # a 2x2-dot brush
-                for xx in (x, x + 1) if x + 1 < X else (x - 1, x):
-                    grid[rr // cy, xx // cx] |= BRAILLE_BITS[xx % cx][rr % cy]
+    front = _trace(y, X, Y, ymin, ymax)
+    back = np.zeros((Y, X), dtype=bool)
+    for other in others:
+        back |= _trace(other, X, Y, ymin, ymax)
+    if not ascii:
+        front, back = _braille(_thicken(front), rows, cols), _braille(back, rows, cols)
 
     lines = _gutter(ylab, rows, lw, ascii)
     for r in range(rows):
-        if ascii:
-            body = "".join("*" if g else " " for g in grid[r])
-        else:
-            body = "".join(chr(0x2800 + g) if g else " " for g in grid[r])
-        lines[r].append(body, style=style)
+        cells = []  # (character, style): one colour a character, so y hides what is behind it
+        for f, b in zip(front[r], back[r], strict=True):
+            if f:
+                cells.append(("*" if ascii else chr(0x2800 + f), style))
+            elif b:
+                cells.append(("." if ascii else chr(0x2800 + b), BEHIND))
+            else:
+                cells.append((" ", ""))
+        for look, run in groupby(cells, key=lambda cell: cell[1]):
+            lines[r].append("".join(char for char, _ in run), style=look)
     xlabels = xlabels or [str(i) for i in range(n)]
     pad = " " * (lw + 1)
     lines.append(Text(pad + ("+" if ascii else "└") + ("-" if ascii else "─") * cols, style=AXIS))

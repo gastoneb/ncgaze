@@ -274,6 +274,27 @@ def label_variable(group, dim: str):
     return None
 
 
+_ENSEMBLE_NAMES = {
+    *("ens", "ensemble", "ensembles", "ensemble_id", "ensemble_member", "ens_member"),
+    *("member", "members", "member_id", "realization", "realisation", "realizations"),
+    "number",  # ECMWF's name, which cfgrib uses too
+}
+
+
+def is_ensemble(group, dim: str) -> bool:
+    """Whether a dimension counts ensemble members: by its name, or by a variable along it
+    with CF's standard_name "realization"."""
+    if dim.lower() in _ENSEMBLE_NAMES:
+        return True
+    g = group
+    while g is not None:
+        for v in g.variables.values():
+            if v.dimensions == (dim,) and attr(v, "standard_name") == "realization":
+                return True
+        g = g.parent
+    return False
+
+
 def dim_labels(group, dim: str, positions) -> tuple[list[str], str, np.ndarray | None]:
     """Labels, units and numeric values for positions along a dimension.
 

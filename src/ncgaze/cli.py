@@ -96,8 +96,9 @@ def build_parser() -> argparse.ArgumentParser:
         "-p",
         "--plot",
         default="auto",
-        choices=["auto", "map", "line", "hist", "none"],
-        help="what to draw (default: value / line / map by number of dimensions)",
+        choices=["auto", "map", "line", "spaghetti", "hist", "none"],
+        help="what to draw (default: value / line / map by number of dimensions; ensemble "
+        "members by one other dimension are drawn as spaghetti)",
     )
     v.add_argument(
         "--isel",
@@ -263,11 +264,11 @@ def run(args: argparse.Namespace, console: Console) -> int:
         if not args.plot_only:
             variable(console, info, note)
         opts = _plot_options(args)
-        show(console, group, var, opts)
+        plan = show(console, group, var, opts)
         if args.png:
             from .figure import render
 
-            png, _ = render(group, var, opts)
+            png, _ = render(group, var, opts, plan)
             with open(args.png, "wb") as f:
                 f.write(png)
             console.print(

@@ -113,6 +113,8 @@ Maps of mesh nodes zoom by region and always use every node.
 - A plot chosen by how many dimensions are left after selection:
   - 0 → the value
   - 1 → a braille line plot
+  - ensemble members and one other dimension → a spaghetti plot: a thin line per member, and
+    their mean in bold
   - 2 or more → a colour map, north up, with square grid cells (stretched when the array is
     very elongated)
 - Curvilinear grids are drawn in index space, not reprojected: the title gives the ranges
@@ -127,6 +129,19 @@ Maps of mesh nodes zoom by region and always use every node.
 - A selection that cuts across the file's chunking, such as one day from a file chunked
   for time series, gets a note before the read saying how much it has to read, and why.
 - `--plot hist` draws a histogram instead.
+
+**Ensembles.** At one place, every member of a forecast is a line:
+
+```
+ncgaze forecast.nc t2m --sel lat=51,lon=-114
+ncgaze geps.grib2 pf/t2m --sel latitude=51,longitude=-114 --png calgary.png
+```
+
+The ensemble dimension is recognised by its name (`member`, `realization`, `number`, ...) or by
+CF's `standard_name = "realization"`. `--plot spaghetti` draws lines for any other dimension,
+such as stations. Forecast centres often publish one GRIB file per lead time: join them first
+(`cat *.grib2 > geps.grib2`). cfgrib keeps the control run in its own group, `cf`, beside the
+perturbed members, `pf`.
 
 ![maps](docs/media/map.gif)
 

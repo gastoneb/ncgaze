@@ -155,6 +155,19 @@ class GribDataset(GribGroup):
         return False
 
 
+def _wmo_names(var) -> dict:
+    """Name and units from the WMO tables for a parameter ecCodes calls "unknown", such as
+    the precipitation of Canadian ensembles."""
+    if var.attributes.get("long_name") != "unknown" or not hasattr(var.data, "index"):
+        return {}
+    try:
+        message = var.data.index.first()
+        found = {"long_name": message["parameterName"], "units": message["parameterUnits"]}
+    except Exception:
+        return {}
+    return {k: v for k, v in found.items() if isinstance(v, str) and v.lower() != "unknown"}
+
+
 class GribVariable:
     def __init__(self, var, name: str, group: GribGroup):
         self._var, self.name, self._group = var, name, group
@@ -165,7 +178,7 @@ class GribVariable:
         self.ndim = len(self.shape)
         self.dtype = np.dtype(data.dtype)
         self._geo_ndim = getattr(data, "geo_ndim", 0)
-        self._attrs = dict(var.attributes)
+        self._attrs = {**var.attributes, **_wmo_names(var)}
 
     @property
     def size(self) -> int:

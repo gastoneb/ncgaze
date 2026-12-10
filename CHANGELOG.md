@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- Spaghetti plots: at one place, the members of an ensemble are drawn as a thin line each,
+  with their mean in bold, in the terminal and as PNG. `--plot spaghetti` does the same for
+  any dimension.
+- Fixed: `--sel lon=-114` on a file with longitudes from 0 to 360 silently gave the value at
+  0 degrees. Longitudes can now be given in either convention.
+- GRIB parameters that ecCodes calls "unknown", such as the precipitation of Canadian
+  ensembles, get their name and units from the WMO tables.
+- `--png` and the MCP `plot` tool read the data once instead of twice.
+
 ## 0.2.0 (2026-12-09)
 
 - Interactive maps (`-i`, #7): pan and zoom with the keyboard and step through time or
