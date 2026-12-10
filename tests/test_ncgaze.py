@@ -434,3 +434,14 @@ def test_statistics_on_big_variables_say_so(sample, capsys, monkeypatch):
     code, _, err = run(capsys, sample, "-s")
     assert code == 0 and "note: computing statistics for tas reads" in err
     assert not stats.PROGRESS
+
+
+def test_plots_are_not_dimmed_with_their_axis():
+    # The axis labels are dim; the line and map pixels drawn after them must not be.
+    from ncgaze.plot import heatmap, lineplot
+
+    rows = lineplot(np.sin(np.arange(50.0)), max_width=40, max_rows=5)
+    rows += heatmap(np.eye(4), vmin=0, vmax=1, cmap="viridis", max_width=40, max_rows=4)[:2]
+    for row in rows[:5] + rows[-2:]:
+        assert not row.style
+        assert all("dim" not in str(span.style) for span in row.spans[1:])

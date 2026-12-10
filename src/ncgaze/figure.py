@@ -177,7 +177,7 @@ def _dates(group, var, dim_index: int, used):
 def _line(ax, group, var, plan, quantity: str) -> None:
     labels, _, numeric, plain_numbers, title = _axis_info(group, var, plan.kept[0], plan.used)
     n = len(labels)
-    style = dict(color="#1f6fb2", linewidth=1.3, marker="o" if n <= 40 else None, markersize=4)
+    style = dict(color="#1f6fb2", linewidth=2.2, marker="o" if n <= 40 else None, markersize=5)
     dates = _dates(group, var, plan.kept[0], plan.used)
     if dates is not None:
         from matplotlib.dates import AutoDateLocator, ConciseDateFormatter
