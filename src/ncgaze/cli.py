@@ -126,6 +126,12 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="scale colours to the 2nd–98th percentile, ignoring outliers",
     )
+    v.add_argument(
+        "--no-coast",
+        dest="coast",
+        action="store_false",
+        help="no coastlines over maps of latitude and longitude",
+    )
     v.add_argument("--bins", type=int, default=20, help="histogram bins (default 20)")
     v.add_argument("--width", type=int, help="plot width in characters (default: terminal)")
     v.add_argument("--height", type=int, help="plot height in rows (default: terminal)")
@@ -203,6 +209,7 @@ def _plot_options(args: argparse.Namespace) -> PlotOptions:
         vmin=args.vmin,
         vmax=args.vmax,
         robust=args.robust,
+        coast=args.coast,
         ascii=args.ascii,
         width=args.width,
         height=args.height,

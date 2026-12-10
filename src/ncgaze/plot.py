@@ -123,6 +123,35 @@ def _gutter(labels: dict[int, str], nrows: int, lw: int, ascii: bool) -> list[Te
     ]
 
 
+def _draw(points: np.ndarray, X: int, Y: int) -> np.ndarray:
+    """The dots of a line through (x, y) fractions on a Y x X grid, broken at NaN."""
+    p = points * [X, Y]
+    a, b = p[:-1], p[1:]
+    ok = np.isfinite(a).all(axis=1) & np.isfinite(b).all(axis=1)
+    a, b = a[ok], b[ok]
+    n = np.ceil(np.abs(b - a).max(axis=1)).astype(int) + 1  # samples along each segment
+    first = np.repeat(np.cumsum(n) - n, n)
+    along = (np.arange(n.sum()) - first) / np.repeat(np.maximum(n - 1, 1), n)
+    at = np.repeat(a, n, axis=0) + np.repeat(b - a, n, axis=0) * along[:, None]
+    x, y = np.floor(at).astype(int).T
+    dots = np.zeros((Y, X), dtype=bool)
+    inside = (x >= 0) & (x < X) & (y >= 0) & (y < Y)
+    dots[y[inside], x[inside]] = True
+    return dots
+
+
+def _ink(behind: list[np.ndarray]) -> Style:
+    """A line over map colours (a character's two pixels, blended): white, or black on light."""
+    if not behind:
+        return Style(color="bright_black")
+    rgb = np.mean(behind, axis=0)
+    light = rgb @ [0.299, 0.587, 0.114] > 140
+    return Style(
+        color=Color.from_rgb(*((0, 0, 0) if light else (255, 255, 255))),
+        bgcolor=Color.from_rgb(*map(int, rgb)),
+    )
+
+
 def heatmap(
     data: np.ndarray,
     *,
@@ -136,8 +165,12 @@ def heatmap(
     xlabels: list[str] | None = None,
     units: str = "",
     exact: bool = False,
+    outline: np.ndarray | None = None,
 ) -> list[Text]:
     """A colour map of a 2-D array (row 0 at the top).
+
+    outline is a line to draw over it (a coast): (x, y) points as fractions of the width and
+    height, NaN between lines. Plain ASCII has no room for it.
 
     With exact=True the array is drawn as is, one value per pixel (half a character cell, or
     a whole one with ascii), rather than resampled to fit.
@@ -175,10 +208,20 @@ def heatmap(
         lut = colormap(cmap)
         colors = [Color.from_rgb(*map(int, rgb)) for rgb in lut]
         cache: dict[tuple[int, int], Style] = {}
+        inked: dict[tuple[int, int], Style] = {}
+        ink = np.zeros((nrows, w), dtype=int)
+        if outline is not None:
+            ink = _braille(_draw(outline, w * 2, nrows * 4), nrows, w)
         for r in range(nrows):
             top, bot = img[2 * r], img[2 * r + 1]
             line = lines[r]
-            for t, b in zip(top.tolist(), bot.tolist(), strict=True):
+            for t, b, dots in zip(top.tolist(), bot.tolist(), ink[r].tolist(), strict=True):
+                if dots:
+                    style = inked.get((t, b))
+                    if style is None:
+                        style = inked[t, b] = _ink([lut[q] for q in (t, b) if q >= 0])
+                    line.append(chr(0x2800 + dots), style)
+                    continue
                 if t < 0 and b < 0:
                     line.append(" ")
                     continue

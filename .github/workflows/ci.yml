@@ -25,8 +25,7 @@ jobs:
       - run: pixi run -e lint lint
 
   # The locked development environment: conda-forge netCDF/HDF5, MCP and matplotlib.
-  # macOS runs only in the pip job below: GitHub's macOS runners are scarce, and three macOS
-  # jobs per run left runs queued for hours.
+  # macOS runs only in the pip-macos job below.
   test:
     name: test (pixi, ${{ matrix.os }})
     runs-on: ${{ matrix.os }}
@@ -44,7 +43,7 @@ jobs:
 
   # What users get from pip, at the oldest and newest supported Python. Python 3.10 resolves
   # to zarr-python 2, which covers the Zarr v2 code path (the remote extra installs nothing
-  # there); 3.15 waits on numcodecs wheels. macOS gets one job, at the newest Python.
+  # there); 3.15 waits on numcodecs wheels.
   pip:
     name: pip (Python ${{ matrix.python }}, ${{ matrix.os }})
     runs-on: ${{ matrix.os }}
@@ -53,14 +52,27 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
         python: ["3.10", "3.14"]
-        include:
-          - os: macos-latest
-            python: "3.14"
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python }}
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - run: python -m pip install ".[test,zarr,mcp,remote]"
+      - run: python -m pytest
+
+  # GitHub's macOS runners are scarce: a job can queue for hours, or fail because no runner
+  # takes it. So macOS gets one job, after merging, where it cannot turn a pull request red.
+  pip-macos:
+    name: pip (Python 3.14, macos-latest)
+    if: github.event_name != 'pull_request'
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
           cache: pip
           cache-dependency-path: pyproject.toml
       - run: python -m pip install ".[test,zarr,mcp,remote]"

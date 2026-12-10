@@ -36,6 +36,7 @@ HELP = [
     ("f", "freeze the colour scale at what is shown, or free it"),
     ("c", "next colour map"),
     ("r", "robust colour scale (2nd to 98th percentile), or full range"),
+    ("o", "coastlines on or off"),
     ("p", "save what is shown as a PNG"),
     ("0", "back to the whole map"),
     ("?", "this help"),
@@ -66,6 +67,7 @@ class State:
     frozen: bool = True
     cmap: str = "auto"
     robust: bool = False
+    coast: bool = True
     help: bool = False
     message: str = ""
     prompt: str | None = None  # "goto" or "var" while a value is typed
@@ -94,7 +96,7 @@ def initial(group, var, opts: PlotOptions) -> tuple[State, object]:
             window[i] = (start, max(stop, start + 1))
         up = 1 if map_flipped(group, var, plan) else -1
         state = replace(state, window=window, bounds=dict(window), up=up)
-    return replace(state, cmap=opts.cmap, robust=opts.robust), plan
+    return replace(state, cmap=opts.cmap, robust=opts.robust, coast=opts.coast), plan
 
 
 def apply(state: State, key: str, shape: tuple) -> State | None:
@@ -126,6 +128,8 @@ def apply(state: State, key: str, shape: tuple) -> State | None:
         return replace(state, frozen=not state.frozen, scale=None)
     if key == "r":
         return replace(state, robust=not state.robust, scale=None)
+    if key == "o":
+        return replace(state, coast=not state.coast)
     if key == "c":
         names = ["auto", *CMAPS]
         now = names.index(state.cmap) if state.cmap in names else 0
@@ -292,7 +296,8 @@ def _switch(state: State, group, var, opts: PlotOptions, typed: str):
     if state.layer is not None and var.dimensions[state.layer] in new.dimensions:
         layer = new.dimensions.index(var.dimensions[state.layer])
         fresh = replace(fresh, layer=layer if layer in fresh.layers else fresh.layer)
-    return replace(fresh, cmap=state.cmap, robust=state.robust, frozen=state.frozen), new
+    look = dict(cmap=state.cmap, robust=state.robust, frozen=state.frozen, coast=state.coast)
+    return replace(fresh, **look), new
 
 
 def _save_png(state: State, group, var, opts: PlotOptions) -> str:
@@ -324,6 +329,7 @@ def options(state: State, var, opts: PlotOptions, width: int, height: int) -> Pl
         mode="map",
         cmap=state.cmap,
         robust=state.robust,
+        coast=state.coast,
         isel=isel,
         sel={},
         vmin=vmin,
@@ -356,7 +362,8 @@ def render(group, var, state: State, opts: PlotOptions, width: int, height: int,
         o = replace(o, vmin=lo, vmax=hi)
     lines = [_status(group, var, state, width), _prompt(group, var, state)]
     sel = selection_text(group, var, plan.used)
-    if sel is not None:
+    if sel is not None:  # always one row, or the map would jump as the text grows and shrinks
+        sel.no_wrap, sel.overflow = True, "ellipsis"
         lines.append(sel)
     lines += plot_lines(group, var, o, plan, width, rows, ascii)
     return state, lines

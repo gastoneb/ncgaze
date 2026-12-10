@@ -5,7 +5,7 @@
 
 **See what's inside a NetCDF, Zarr, GRIB or HDF5 file in seconds, without leaving the terminal.**
 
-![ncgaze -i: zoom in, step through days, jump to a date, switch variable](docs/media/interactive.gif)
+![ncgaze -i: step through a weather forecast, zoom in, switch variable](docs/media/interactive.gif)
 
 ```
 uvx ncgaze data.nc          # try it now: nothing to install

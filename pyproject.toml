@@ -57,6 +57,9 @@ version = { attr = "ncgaze.__version__" }
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+ncgaze = ["data/*.npz"]
+
 [tool.ruff]
 line-length = 100
 extend-exclude = ["docs/demo"]

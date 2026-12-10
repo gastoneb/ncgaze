@@ -1,33 +1,25 @@
-# Interactive map: zoom in, step through days, jump to a date, free the scale, switch variable.
+# Interactive map: the jet stream day by day, zoom in, then switch to the moisture in the air.
 Output docs/media/interactive.gif
 Set Height 760
 Source docs/tapes/_settings.tape
 
-Type "ncgaze demo.nc tas -i"
+Type "ncgaze weather.nc jet -i"
 Sleep 400ms
 Enter
 Sleep 1.5s
-Type@600ms "++wwww"
+Type@300ms "]]]]]]"
 Sleep 600ms
-Type@400ms "]]]]]]]]"
-Sleep 800ms
-Type "g"
-Sleep 300ms
-Type@90ms "2023-07-15"
-Sleep 400ms
-Enter
-Sleep 1.2s
-Type "f"
-Sleep 1.5s
-Type@400ms "]]]]"
+Type@500ms "+wwd+"
+Sleep 500ms
+Type@350ms "]]]]"
 Sleep 800ms
 Type "v"
 Sleep 400ms
-Type@120ms "elev"
-Sleep 500ms
+Type@100ms "pwat"
+Sleep 400ms
 Enter
-Sleep 1.5s
-Type@700ms "--"
-Sleep 2s
+Sleep 1.2s
+Type@350ms "]]]]]]]]"
+Sleep 2.5s
+Hide
 Type "q"
-Sleep 300ms
