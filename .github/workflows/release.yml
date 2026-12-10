@@ -23,8 +23,12 @@ jobs:
             echo "::error::tag $GITHUB_REF_NAME does not match ncgaze.__version__ $version"
             exit 1
           fi
-      - name: Point README images at this tag, so they display on PyPI
-        run: sed -i "s#](docs/media/#](https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$GITHUB_REF_NAME/docs/media/#g" README.md
+      - name: Point README images and links at this tag, so they work on PyPI
+        run: |
+          sed -i -E \
+            -e "s#\]\(docs/media/#](https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$GITHUB_REF_NAME/docs/media/#g" \
+            -e "s#\]\((docs/|CONTRIBUTING|LICENSE)#](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/\1#g" \
+            README.md
       - run: python -m pip install build twine
       - run: python -m build
       - run: python -m twine check --strict dist/*

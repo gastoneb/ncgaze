@@ -10,6 +10,7 @@
 - GRIB parameters that ecCodes calls "unknown", such as the precipitation of Canadian
   ensembles, get their name and units from the WMO tables.
 - `--png` and the MCP `plot` tool read the data once instead of twice.
+- The README is a third as long: the details are now in docs/guide.md and docs/mcp.md.
 
 ## 0.2.0 (2026-12-09)
 

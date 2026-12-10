@@ -1,0 +1,29 @@
+# Developing ncgaze
+
+The development environments use [pixi](https://pixi.sh), with the native NetCDF/HDF5
+libraries from conda-forge:
+
+```
+pixi run ncgaze data.nc
+pixi run -e test test                 # test suite
+pixi run -e lint lint                 # ruff lint and format check (`format` to fix)
+uvx pre-commit install                # run the same checks before each commit
+pixi run -e mcp ncgaze mcp            # the MCP server (adds mcp and matplotlib)
+pixi run -e docs demos                # re-record the GIFs (VHS); demos map to record one tape
+```
+
+Or with pip: `pip install -e '.[test,zarr,mcp,remote]'`, then `pytest`. The tests read Zarr
+over HTTP from a local server; `pytest -m network` also tries real public stores.
+
+CI runs the lint, the pixi environment, a plain pip install at Python 3.10 and 3.14 on Linux,
+macOS and Windows, and a package build. To release, bump `__version__` in
+`src/ncgaze/__init__.py` and push a matching tag (`git tag v0.2.0 && git push --tags`): the
+release workflow tests the built wheel and publishes it to PyPI.
+
+The GIFs come from `docs/tapes/*.tape`, recorded with [VHS](https://github.com/charmbracelet/vhs)
+against a dataset from `docs/demo_data.py`: real land, sea and elevation (the SRTM15+ relief,
+[Tozer et al., 2019](https://doi.org/10.1029/2019EA000658), downloaded once as GMT's 1.4 MB
+`earth_relief_15m` grid) under a synthetic daily temperature and synthetic river gauges. The
+ensemble GIF uses a real forecast, `docs/geps_calgary.nc`: a small box around Calgary from the
+Global Ensemble Prediction System run of 2026-12-10. Data source: Environment and Climate
+Change Canada.
