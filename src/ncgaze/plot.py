@@ -49,7 +49,7 @@ RAMP = ".:-=+*#%@"  # ASCII shading, low -> high
 EIGHTHS = " ▏▎▍▌▋▊▉█"
 BRAILLE_BITS = ((0x01, 0x02, 0x04, 0x40), (0x08, 0x10, 0x20, 0x80))  # [subcol][subrow]
 AXIS = "dim"
-BEHIND = "cyan"  # ensemble members, behind their mean
+BEHIND = "dim cyan"  # ensemble members, behind their mean
 
 
 def colormap(name: str, n: int = LEVELS) -> np.ndarray:
