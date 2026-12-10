@@ -81,6 +81,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     v = p.add_argument_group("plotting (with a variable)")
     v.add_argument(
+        "-i",
+        "--interactive",
+        action="store_true",
+        help="explore the map full-screen: pan, zoom and step through time with the keyboard",
+    )
+    v.add_argument(
         "-P",
         "--plot-only",
         action="store_true",
@@ -187,7 +193,25 @@ def main(argv: list[str] | None = None) -> int:
         LISTENERS.remove(note)
 
 
+def _plot_options(args: argparse.Namespace) -> PlotOptions:
+    return PlotOptions(
+        mode=args.plot,
+        isel=parse_assignments(args.isel),
+        sel=parse_assignments(args.sel),
+        cmap=args.cmap,
+        vmin=args.vmin,
+        vmax=args.vmax,
+        robust=args.robust,
+        ascii=args.ascii,
+        width=args.width,
+        height=args.height,
+        bins=args.bins,
+    )
+
+
 def run(args: argparse.Namespace, console: Console) -> int:
+    if args.interactive and (args.variable is None or args.json or args.png):
+        raise NcGazeError("--interactive needs a variable, and works without --json and --png")
     if args.png and args.variable is None:
         raise NcGazeError("--png needs a variable to plot")
     if args.png and not args.png.lower().endswith(".png"):
@@ -218,6 +242,11 @@ def run(args: argparse.Namespace, console: Console) -> int:
             return 0
 
         group, var = find_variable(ds, args.group, args.variable)
+        if args.interactive:
+            from .interactive import run as interact
+
+            interact(console, group, var, _plot_options(args))
+            return 0
         kind = classify(group)[var.name]
         n = int(np.prod(var.shape, dtype=np.int64))
         auto = REMOTE_AUTO_STATS_LIMIT if remote else AUTO_STATS_LIMIT
@@ -233,19 +262,7 @@ def run(args: argparse.Namespace, console: Console) -> int:
             return 0
         if not args.plot_only:
             variable(console, info, note)
-        opts = PlotOptions(
-            mode=args.plot,
-            isel=parse_assignments(args.isel),
-            sel=parse_assignments(args.sel),
-            cmap=args.cmap,
-            vmin=args.vmin,
-            vmax=args.vmax,
-            robust=args.robust,
-            ascii=args.ascii,
-            width=args.width,
-            height=args.height,
-            bins=args.bins,
-        )
+        opts = _plot_options(args)
         show(console, group, var, opts)
         if args.png:
             from .figure import render
