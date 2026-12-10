@@ -363,7 +363,7 @@ def render(group, var, state: State, opts: PlotOptions, width: int, height: int,
 
 
 def _prompt(group, var, state: State) -> Text:
-    """The line under the status bar: what is typed, or the last message."""
+    """The line under the status bar: what is typed, the last message, or the keys."""
     if state.prompt == "goto":
         dim = var.dimensions[state.layer]
         return Text.assemble(
@@ -374,7 +374,16 @@ def _prompt(group, var, state: State) -> Text:
         )
     if state.message:
         return Text(state.message, style="yellow", no_wrap=True, overflow="ellipsis")
-    return Text()
+    keys = [("arrows", "pan"), ("+ -", "zoom")]
+    if state.layer is not None:
+        keys += [("[ ]", var.dimensions[state.layer]), ("g", "go to")]
+    keys += [("v", "variable"), ("f", "scale"), ("c", "colours"), ("p", "PNG")]
+    keys += [("?", "help"), ("q", "quit")]
+    text = Text(no_wrap=True, overflow="ellipsis")
+    for key, what in keys:
+        text.append(f" {key} ", style="bold")
+        text.append(f"{what}  ", style="dim")
+    return text
 
 
 def _variable_list(group, var, state: State, height: int) -> list:
@@ -413,12 +422,12 @@ def _status(group, var, state: State, width: int) -> Text:
         parts.append(f"{dim} {label} [{pos + 1}/{var.shape[state.layer]}]")
     parts.append(f"zoom ×{_zoom_level(state):g}")
     parts.append(
-        ("frozen " if state.frozen else "")
-        + ("robust " if state.robust else "")
-        + f"{state.cmap} colours"
+        ("scale frozen" if state.frozen else "scale free") + (", robust" if state.robust else "")
     )
+    if state.cmap != "auto":
+        parts.append(f"{state.cmap} colours")
     text = Text(
-        " " + "  ·  ".join(parts) + "   ? help  q quit",
+        " " + "  ·  ".join(parts),
         style="reverse",
         no_wrap=True,
         overflow="ellipsis",

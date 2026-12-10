@@ -5,7 +5,7 @@
 - Interactive maps (`-i`, #7): pan and zoom with the keyboard and step through time or
   levels, full-screen. Each frame reads only the visible window, at screen resolution.
   `g` goes to a date or level, `v` switches variable, `c` and `r` change the colours, and
-  `p` saves the view as a PNG.
+  `p` saves the view as a PNG. The main keys are listed under the status bar.
 - GRIB files, editions 1 and 2, through cfgrib and ecCodes, which are now installed with
   ncgaze (#6). Files mixing kinds of levels are split into groups, no field is left out, and
   no index file is written next to the data.
