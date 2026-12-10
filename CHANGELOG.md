@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.0 (2026-12-10)
 
 - Coastlines over colour maps of latitude by longitude, in the terminal, for maps at least
   10 degrees across. `--no-coast` leaves them out, as does `o` in interactive maps.
