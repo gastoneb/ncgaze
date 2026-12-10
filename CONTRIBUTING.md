@@ -24,6 +24,9 @@ The GIFs come from `docs/tapes/*.tape`, recorded with [VHS](https://github.com/c
 against a dataset from `docs/demo_data.py`: real land, sea and elevation (the SRTM15+ relief,
 [Tozer et al., 2019](https://doi.org/10.1029/2019EA000658), downloaded once as GMT's 1.4 MB
 `earth_relief_15m` grid) under a synthetic daily temperature and synthetic river gauges. The
-ensemble GIF uses a real forecast, `docs/geps_calgary.nc`: a small box around Calgary from the
+interactive GIF uses today's global forecast, which `docs/weather_data.py` downloads (about
+200 MB) if `docs/demo/weather.nc` is missing: check that it still shows something worth seeing.
+The ensemble GIF uses a real forecast, `docs/geps_calgary.nc`: a small box around Calgary from the
 Global Ensemble Prediction System run of 2026-12-10. Data source: Environment and Climate
-Change Canada.
+Change Canada. Coastlines are [Natural Earth](https://www.naturalearthdata.com)'s, in the
+public domain.
