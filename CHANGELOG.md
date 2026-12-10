@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 (2026-12-09)
 
 - Interactive maps (`-i`, #7): pan and zoom with the keyboard and step through time or
   levels, full-screen. Each frame reads only the visible window, at screen resolution.
@@ -16,7 +16,7 @@
   line was dimmed, and so was the top half of each pixel in colour maps. The line is now
   two braille dots thick, in bold, in the terminal's text colour; PNG lines are thicker.
 
-## 0.1.1 (unreleased)
+## 0.1.1 (2026-12-08)
 
 - Maps of unstructured meshes: values on mesh nodes or cells with 1-D x/y or
   latitude/longitude coordinates are drawn as a map, in the terminal and as PNG.

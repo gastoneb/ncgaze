@@ -1,6 +1,6 @@
 # ncgaze
 
-[![PyPI](https://img.shields.io/pypi/v/ncgaze)](https://pypi.org/project/ncgaze/)
+[![PyPI](https://img.shields.io/pypi/v/ncgaze?cacheSeconds=3600)](https://pypi.org/project/ncgaze/)
 [![CI](https://github.com/gastoneb/ncgaze/actions/workflows/ci.yml/badge.svg)](https://github.com/gastoneb/ncgaze/actions/workflows/ci.yml)
 
 **See what's inside a NetCDF, Zarr, GRIB or HDF5 file in seconds, without leaving the terminal.**
@@ -340,7 +340,7 @@ over HTTP from a local server; `pytest -m network` also tries real public stores
 
 CI runs the lint, the pixi environment, a plain pip install at Python 3.10 and 3.14 on Linux,
 macOS and Windows, and a package build. To release, bump `__version__` in
-`src/ncgaze/__init__.py` and push a matching tag (`git tag v0.1.1 && git push --tags`): the
+`src/ncgaze/__init__.py` and push a matching tag (`git tag v0.2.0 && git push --tags`): the
 release workflow tests the built wheel and publishes it to PyPI.
 
 The GIFs come from `docs/tapes/*.tape`, recorded with [VHS](https://github.com/charmbracelet/vhs)
