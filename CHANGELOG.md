@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Coastlines over colour maps of latitude by longitude, in the terminal, for maps at least
+  10 degrees across. `--no-coast` leaves them out, as does `o` in interactive maps.
+- Fixed: interactive maps jumped up and down while panning, when the line describing the
+  selection was too long for the terminal.
+
 ## 0.3.0 (2026-12-10)
 
 - Spaghetti plots: at one place, the members of an ensemble are drawn as a thin line each,
