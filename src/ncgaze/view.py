@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import math
+import warnings
 from dataclasses import dataclass, field
 
 import netCDF4
@@ -17,15 +19,23 @@ from .coords import (
     fmt_num,
     geo_coords,
     geo_kind,
+    is_ensemble,
     is_numeric,
+    is_time,
     label_variable,
     ordinal,
     point_coords,
 )
-from .plot import heatmap, histogram, lineplot
+from .plot import BEHIND, heatmap, histogram, lineplot
 from .selection import build_index, read, read_subset, slice_len
 
-LIMITS = {"map": 4_000_000, "line": 2_000_000, "hist": 10_000_000, "value": 1}
+LIMITS = {
+    "map": 4_000_000,
+    "line": 2_000_000,
+    "spaghetti": 4_000_000,
+    "hist": 10_000_000,
+    "value": 1,
+}
 # A dimension with at least this many points placed by 1-D x/y or latitude/longitude
 # coordinates (mesh nodes or cells) is drawn as a map of those points. Fewer, such as a set of
 # stations, stay a line or a map against the other dimensions unless asked for with --plot map.
@@ -34,7 +44,7 @@ MESH_POINTS = 1000
 
 @dataclass
 class PlotOptions:
-    mode: str = "auto"  # auto | map | line | hist | none
+    mode: str = "auto"  # auto | map | line | spaghetti | hist | none
     isel: dict = field(default_factory=dict)
     sel: dict = field(default_factory=dict)
     cmap: str = "auto"
@@ -53,10 +63,10 @@ class PlotOptions:
 class Plan:
     """What to draw, after selection: shared by the terminal and PNG renderers."""
 
-    mode: str  # value | line | hist | map
-    data: np.ndarray  # the values read (NaN where missing)
+    mode: str  # value | line | spaghetti | hist | map
+    data: np.ndarray  # the values read (NaN where missing); spaghetti: one row per line
     used: list  # the index actually read, one entry per dimension
-    kept: list[int]  # dimensions left free (the plot's axes)
+    kept: list[int]  # dimensions left free (the plot's axes); spaghetti: [lines, x]
     auto: list[str]  # dimensions fixed automatically
     stride: int  # >1 when the read was thinned to fit the size limit
     units: str
@@ -76,6 +86,10 @@ def prepare(group, var, o: PlotOptions) -> Plan:
     mode = o.mode
     if mode == "auto":
         mode = "value" if not kept else "map" if points or len(kept) > 1 else "line"
+        if mode == "map" and not points and _is_ensemble_series(group, var, kept):
+            mode = "spaghetti"
+    elif mode == "line" and len(kept) > 1 and _member_dim(group, var, kept) is not None:
+        mode = "spaghetti"
     auto: list[str] = []
     if mode == "map" and points:
         for i in kept:  # fix the other dims (time, level) at their first index
@@ -103,13 +117,32 @@ def prepare(group, var, o: PlotOptions) -> Plan:
             index[i] = r[len(r) // 2]
             auto.append(dims[i])
         kept = kept[:1]
+    elif mode == "spaghetti":
+        kept = _spaghetti_dims(group, var, kept)
+        for i, ix in enumerate(index):  # fix the rest at their middle, as for a line
+            if isinstance(ix, slice) and i not in kept:
+                r = range(*ix.indices(shape[i]))
+                index[i] = r[len(r) // 2]
+                auto.append(dims[i])
     elif mode == "value" and kept:
         raise NcGazeError("internal: value mode with free dimensions")
 
+    limit, thinned = o.limit or LIMITS[mode], 1
+    if mode == "spaghetti":  # thin a long read along x only: read_subset would drop members
+        lines, x = kept
+        count = slice_len(index[lines], shape[lines])
+        start, stop, step = index[x].indices(shape[x])
+        thinned = max(1, math.ceil(count * slice_len(index[x], shape[x]) / limit))
+        index[x] = slice(start, stop, step * thinned)
+        limit = max(limit, count * slice_len(index[x], shape[x]))
     try:
-        data, used, stride = read_subset(var, index, o.limit or LIMITS[mode])
+        data, used, stride = read_subset(var, index, limit)
     except (RuntimeError, OSError, ValueError) as e:
         raise NcGazeError(f"could not read {var.name!r}: {e}") from None
+    if mode == "spaghetti":
+        stride = thinned
+        if kept[0] > kept[1]:
+            data = data.T
     plan = Plan(mode, data, used, kept, auto, stride, str(attr(var, "units", "") or ""))
     if mode == "map" and points:
         yc, xc, geographic = points[1]
@@ -118,6 +151,59 @@ def prepare(group, var, o: PlotOptions) -> Plan:
     elif mode == "map":
         plan.geo = _map_geo(group, var, plan)
     return plan
+
+
+def _member_dim(group, var, kept: list[int]) -> int | None:
+    return next((i for i in kept if is_ensemble(group, var.dimensions[i])), None)
+
+
+def _is_ensemble_series(group, var, kept: list[int]) -> bool:
+    """Ensemble members by one other dimension, and not one of names (members by station)."""
+    if len(kept) != 2 or (member := _member_dim(group, var, kept)) is None:
+        return False
+    other = var.dimensions[kept[0] if kept[1] == member else kept[1]]
+    return find_coord(group, other) is not None or label_variable(group, other) is None
+
+
+def _spaghetti_dims(group, var, kept: list[int]) -> list[int]:
+    """[the dimension with one line per index, the x axis] of a spaghetti plot: ensemble
+    members, or any second dimension when asked for, against time if there is one."""
+    dims = var.dimensions
+    names = ", ".join(dims[i] for i in kept) or "none"
+    if len(kept) < 2:
+        raise NcGazeError(
+            f"a spaghetti plot needs two dimensions longer than 1 (the lines and the x axis), "
+            f"but the selection leaves {len(kept)} ({names})"
+        )
+    lines = _member_dim(group, var, kept)
+    if lines is None and len(kept) > 2:
+        raise NcGazeError(
+            f"no ensemble dimension among {names}; for a spaghetti plot of another dimension, "
+            f"select until two are left"
+        )
+
+    def along_time(i: int) -> bool:
+        c = find_coord(group, dims[i])
+        return c is not None and is_time(c)
+
+    rest = [i for i in kept if i != lines]
+    x = next((i for i in rest if along_time(i)), rest[0])
+    return [next(i for i in kept if i != x) if lines is None else lines, x]
+
+
+def spaghetti(group, var, plan: Plan) -> tuple[np.ndarray, np.ndarray, str, str]:
+    """(lines without the all-missing ones, their mean, what the lines are, a note on gaps)."""
+    data = plan.data[np.isfinite(plan.data).any(axis=1)]
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)  # the mean where every line is missing
+        mean = np.nanmean(data, axis=0) if len(data) else np.full(plan.data.shape[1], np.nan)
+    dim = var.dimensions[plan.kept[0]]
+    n, total = len(data), len(plan.data)
+    count = f"{n} of {total}" if n < total else f"{n}"  # the others are missing throughout
+    what = f"{count} members" if is_ensemble(group, dim) else f"{count} lines ({dim})"
+    per_point = np.isfinite(data).sum(axis=0)
+    gaps = n and (per_point[per_point > 0] < n).any()
+    return data, mean, what, "of those with values, where some are missing" if gaps else ""
 
 
 def _point_dim(group, var, kept: list[int], mode: str):
@@ -241,13 +327,14 @@ def map_flipped(group, var, plan: Plan, ynum=None) -> bool:
     return bool(flip)
 
 
-def show(console: Console, group, var, o: PlotOptions) -> None:
+def show(console: Console, group, var, o: PlotOptions, plan: Plan | None = None) -> Plan | None:
+    """Print the plot. Returns its Plan, to draw the same data as a PNG without reading it again."""
     if o.mode == "none":
-        return
+        return None
     if not is_numeric(var):
         preview(console, var)
-        return
-    plan = prepare(group, var, o)
+        return None
+    plan = plan or prepare(group, var, o)
     line = selection_text(group, var, plan.used)
     if line is not None:
         console.print(line)
@@ -263,6 +350,7 @@ def show(console: Console, group, var, o: PlotOptions) -> None:
     height = o.height or max(8, console.height - 7)
     ascii = o.ascii or console.color_system is None or console.no_color
     _print(console, plot_lines(group, var, o, plan, width, height, ascii))
+    return plan
 
 
 def plot_lines(group, var, o: PlotOptions, plan: Plan, width, height, ascii) -> list[Text]:
@@ -290,22 +378,34 @@ def plot_lines(group, var, o: PlotOptions, plan: Plan, width, height, ascii) -> 
     if units:
         title.append(f" [{units}]", style="green")
     if stride > 1:
-        title.append(f"  every {ordinal(stride)} point along each axis", style="yellow")
+        along = dims[kept[1]] if mode == "spaghetti" else "each axis"
+        title.append(f"  every {ordinal(stride)} point along {along}", style="yellow")
 
     if mode == "hist":
         valid = int(np.isfinite(data).sum())
         title.append(f"  histogram of {valid:,} values", style="dim")
         return [title, *histogram(data.ravel(), bins=o.bins, max_width=width, ascii=ascii)]
 
-    if mode == "line":
-        i = kept[0]
+    if mode in ("line", "spaghetti"):
+        i = kept[-1]
         positions = np.arange(shape[i])[used[i]]
         labels, xunits, _ = dim_labels(group, dims[i], positions)
-        title.append(f"  along {dims[i]}" + (f" [{xunits}]" if xunits else ""), style="dim")
-        plot = lineplot(
-            data, max_width=width, max_rows=min(height, 25), ascii=ascii, xlabels=labels
+        along = f"along {dims[i]}" + (f" [{xunits}]" if xunits else "")
+        size = dict(max_width=width, max_rows=min(height, 25), ascii=ascii, xlabels=labels)
+        if mode == "line":
+            title.append(f"  {along}", style="dim")
+            return [title, *lineplot(data, **size)]
+        members, mean, what, gaps = spaghetti(group, var, plan)
+        title.append(f"  {what} {along}", style="dim")
+        if len(members) < 2:
+            return [title, *lineplot(mean, **size)]
+        key = Text.assemble(
+            ("* " if ascii else "━━ ", "bold"),
+            f"mean {gaps}".rstrip(),
+            ("   . " if ascii else "   ── ", BEHIND),
+            what,
         )
-        return [title, *plot]
+        return [title, *lineplot(mean, behind=members, **size), key]
 
     if plan.points is not None:
         return _points_lines(var, plan, o, title, width, height, ascii)

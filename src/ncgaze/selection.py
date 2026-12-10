@@ -11,10 +11,12 @@ import numpy as np
 from . import NcGazeError
 from .coords import (
     as_float,
+    attr,
     chunks_touched,
     decode_time,
     find_coord,
     fmt_num,
+    geo_kind,
     is_date,
     is_numeric,
     is_time,
@@ -111,6 +113,8 @@ def parse_sel(dim: str, spec: str, coord, labels=None) -> int | slice:
         else:
             lo, hi = min(lo, hi), max(lo, hi)
             hit = np.flatnonzero((vals >= lo) & (vals <= hi))
+            if _wraps(coord):
+                hit = _longitudes(dim, spec, vals, lo, hi, hit)
         if not hit.size:
             ends = np.array([np.nanmin(vals), np.nanmax(vals)])
             first, last = decode_time(coord, ends) if time else [fmt_num(v) for v in ends]
@@ -118,7 +122,33 @@ def parse_sel(dim: str, spec: str, coord, labels=None) -> int | slice:
                 f"--sel {dim}={spec}: no values in range (coordinate spans {first} … {last})"
             )
         return slice(int(hit[0]), int(hit[-1]) + 1, 1)
-    return int(np.nanargmin(np.abs(vals - conv(spec))))
+    away = np.abs(vals - conv(spec))
+    if _wraps(coord):  # -114 is 246: files run from -180 to 180 or from 0 to 360
+        away = np.abs((vals - conv(spec) + 180) % 360 - 180)
+    return int(np.nanargmin(away))
+
+
+def _wraps(coord) -> bool:
+    units = str(attr(coord, "units", "") or "").lower()
+    return geo_kind(coord) == "lon" and units.startswith("degree")
+
+
+def _longitudes(dim: str, spec: str, vals, lo: float, hi: float, hit):
+    """The positions of a longitude range given in either convention (-180 to 180, 0 to 360)."""
+    if hi - lo >= 360:
+        return np.flatnonzero(np.isfinite(vals))
+    for turn in (-360, 360):
+        more = np.flatnonzero((vals >= lo + turn) & (vals <= hi + turn))
+        if not hit.size:
+            hit = more
+        # A point shared by both ends of the globe is no reason to complain.
+        elif len(set(np.round(vals[more] % 360, 6)) - set(np.round(vals[hit] % 360, 6))) > 1:
+            edge = fmt_num(vals[0]), fmt_num(vals[-1])
+            raise NcGazeError(
+                f"--sel {dim}={spec} crosses the edge of the file's longitudes "
+                f"({edge[0]} … {edge[1]}); select one side of it at a time"
+            )
+    return hit
 
 
 def build_index(var, group, isel: dict[str, str], sel: dict[str, str]) -> list:
