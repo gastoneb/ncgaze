@@ -107,13 +107,17 @@ def test_a_session_in_a_terminal(sample):
     while status is None and time.monotonic() < end:
         if select.select([fd], [], [], 0.1)[0]:
             with contextlib.suppress(OSError):
-                os.read(fd, 65536)
+                out += os.read(fd, 65536)
         done, code = os.waitpid(pid, os.WNOHANG)
         status = code if done else None
     os.close(fd)
     if status is None:
         os.kill(pid, 9)
     assert status is not None and os.waitstatus_to_exitcode(status) == 0
+    # Every frame starts at the top left, inside a synchronized update: drawn from where the
+    # previous frame left the cursor, it would scroll the whole terminal.
+    frames = out.count(b"\x1b[?2026h\x1b[H")
+    assert frames >= 3 and frames == out.count(b"\x1b[?2026l")
 
 
 def test_needs_a_terminal(sample, capsys):

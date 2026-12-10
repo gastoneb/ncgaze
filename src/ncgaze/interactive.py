@@ -16,6 +16,7 @@ from dataclasses import dataclass, field, replace
 
 import numpy as np
 from rich.console import Console, Group
+from rich.control import Control
 from rich.text import Text
 
 from . import NcGazeError
@@ -34,6 +35,10 @@ HELP = [
     ("q, esc", "quit"),
 ]
 MIN_CELLS = 4  # the smallest window, in grid cells along each axis
+# Synchronized output (DEC mode 2026): the terminal shows a frame only once all of it has
+# arrived, instead of drawing tens of kB of colour codes as they come. Terminals without it
+# ignore the codes.
+BEGIN_FRAME, END_FRAME = "\x1b[?2026h", "\x1b[?2026l"
 
 
 # --- state ----------------------------------------------------------------------
@@ -314,6 +319,19 @@ def keyboard():
         termios.tcsetattr(fd, termios.TCSADRAIN, saved)
 
 
+def _draw(console: Console, screen, lines) -> None:
+    """Replace the screen with a frame, in one go.
+
+    rich's screen.update() draws from wherever the cursor is, which after the first frame is
+    the bottom line, so every redraw scrolled the whole terminal: go home first.
+    """
+    console.file.write(BEGIN_FRAME)
+    console.control(Control.home())
+    screen.update(Group(*lines))
+    console.file.write(END_FRAME)
+    console.file.flush()
+
+
 def run(console: Console, group, var, opts: PlotOptions) -> None:
     if not (sys.stdin.isatty() and sys.stdout.isatty()):
         raise NcGazeError("--interactive needs a terminal for both input and output")
@@ -331,12 +349,14 @@ def run(console: Console, group, var, opts: PlotOptions) -> None:
                         raise
                     state = replace(shown, message=str(e))
                     lines = render(group, var, state, opts, width, height, ascii)
-                screen.update(Group(*lines))
+                _draw(console, screen, lines)
                 shown, size = state, (width, height)
             key = read_key(0.25)  # a timeout redraws after a resize
-            if key is None:
-                continue
-            new = apply(state, key, var.shape)
-            if new is None:
-                return
-            state = new
+            # A held key repeats faster than frames draw: apply every key waiting, then draw
+            # once, so the view keeps up with the keyboard instead of lagging behind it.
+            while key is not None:
+                new = apply(state, key, var.shape)
+                if new is None:
+                    return
+                state = new
+                key = read_key(0)
