@@ -131,6 +131,29 @@ ncgaze mcp                          # tools for Claude Code, Copilot, ... (optio
 
 ![series](docs/media/series.gif)
 
+## Interactive maps
+
+`-i` opens a map full-screen to explore with the keyboard:
+
+```
+ncgaze era5.nc t2m -i
+ncgaze heads.nc head -i --sel time=2001-07-01    # start on a given day
+```
+
+| key | action |
+|---|---|
+| arrows, `w` `a` `s` `d` | pan |
+| `+` `-` | zoom in, out |
+| `[` `]`, `{` `}` | previous or next layer (time, level, ensemble member), or ten at a time |
+| `Tab` | choose which dimension `[` `]` step through |
+| `f` | freeze or free the colour scale (frozen by default, so layers compare like with like) |
+| `0` | back to the whole map |
+| `?`, `q` | help, quit |
+
+Each frame reads only what is on screen: zoomed out, a thinned whole map; zoomed in, a
+small region at full resolution. Large files stay responsive, and zooming shows real detail.
+Maps of mesh nodes zoom by region and always use every node.
+
 ## Plot options
 
 | option | effect |

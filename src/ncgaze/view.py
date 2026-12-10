@@ -45,6 +45,8 @@ class PlotOptions:
     width: int | None = None
     height: int | None = None
     bins: int = 20
+    limit: int | None = None  # values read at most (default: LIMITS for the plot type)
+    bbox: tuple | None = None  # maps of points: (x0, x1, y0, y1) to draw, in their units
 
 
 @dataclass
@@ -105,7 +107,7 @@ def prepare(group, var, o: PlotOptions) -> Plan:
         raise NcGazeError("internal: value mode with free dimensions")
 
     try:
-        data, used, stride = read_subset(var, index, LIMITS[mode])
+        data, used, stride = read_subset(var, index, o.limit or LIMITS[mode])
     except (RuntimeError, OSError, ValueError) as e:
         raise NcGazeError(f"could not read {var.name!r}: {e}") from None
     plan = Plan(mode, data, used, kept, auto, stride, str(attr(var, "units", "") or ""))
@@ -134,19 +136,21 @@ def _degrees(var, values: np.ndarray) -> np.ndarray:
     return np.degrees(values) if units.startswith("rad") else values
 
 
-def points_raster(plan: Plan, max_w: int, max_h: int, pixel_aspect: float):
+def points_raster(plan: Plan, max_w: int, max_h: int, pixel_aspect: float, bbox=None):
     """Bin a map of points into a grid at screen resolution, each cell the mean of its points.
 
     max_h counts pixel rows; pixel_aspect is pixel height / width (1 for half-blocks, 2 for
-    characters). x and y keep equal scale, with longitude shrunk by cos(latitude). Returns
-    (grid with row 0 at the top, y at each row's centre, x at each column's centre).
+    characters). x and y keep equal scale, with longitude shrunk by cos(latitude). bbox,
+    (x0, x1, y0, y1), limits the map to a region (interactive zoom). Returns (grid with row 0
+    at the top, y at each row's centre, x at each column's centre).
     """
     _, _, geographic, y, x = plan.points
     v = plan.data.ravel()
     ok = np.isfinite(x) & np.isfinite(y)
     if not ok.any():
         return np.full((1, 1), np.nan), np.array([np.nan]), np.array([np.nan])
-    x0, x1, y0, y1 = x[ok].min(), x[ok].max(), y[ok].min(), y[ok].max()
+    x0, x1, y0, y1 = bbox or (x[ok].min(), x[ok].max(), y[ok].min(), y[ok].max())
+    ok &= (x >= x0) & (x <= x1) & (y >= y0) & (y <= y1)
     dx, dy = float(x1 - x0), float(y1 - y0)
     ex = dx * np.cos(np.deg2rad((y0 + y1) / 2)) if geographic else dx
     ex, dy = ex or dy or 1.0, dy or ex or 1.0
@@ -209,22 +213,32 @@ def map_axes(group, var, plan: Plan):
     yi, xi = plan.kept
     ylab, yunits, ynum = dim_labels(group, dims[yi], np.arange(shape[yi])[plan.used[yi]])
     xaxis = dim_labels(group, dims[xi], np.arange(shape[xi])[plan.used[xi]])
-    ycoord = find_coord(group, dims[yi])
-    top_large = (
-        str(attr(ycoord, "positive", "up")).lower() != "down" if ycoord is not None else True
-    )
     data = plan.data
-    if ynum is not None and len(ynum) > 1:
-        flip = (ynum[-1] > ynum[0]) == top_large
-    else:  # a plain index: north up if a 2-D latitude says where north is, else index up
-        lat = next((v for c, v in plan.geo if geo_kind(c) == "lat"), None)
-        flip = ycoord is None and label_variable(group, dims[yi]) is None  # names stay in order
-        if lat is not None and np.isfinite(lat[0]).any() and np.isfinite(lat[-1]).any():
-            flip = np.nanmean(lat[-1]) > np.nanmean(lat[0])
-    if flip:
+    if map_flipped(group, var, plan, ynum):
         data, ylab = data[::-1], ylab[::-1]
         ynum = ynum[::-1] if ynum is not None else None
     return data, (ylab, yunits, ynum), xaxis
+
+
+def map_flipped(group, var, plan: Plan, ynum=None) -> bool:
+    """Whether a map is drawn with its last row on top, that is, whether a larger index along
+    the y dimension is further up the screen."""
+    yi = plan.kept[0]
+    dim = var.dimensions[yi]
+    if ynum is None:
+        ynum = dim_labels(group, dim, np.arange(var.shape[yi])[plan.used[yi]])[2]
+    ycoord = find_coord(group, dim)
+    top_large = (
+        str(attr(ycoord, "positive", "up")).lower() != "down" if ycoord is not None else True
+    )
+    if ynum is not None and len(ynum) > 1:
+        return bool((ynum[-1] > ynum[0]) == top_large)
+    # A plain index: north up if a 2-D latitude says where north is, else index up.
+    lat = next((v for c, v in plan.geo if geo_kind(c) == "lat"), None)
+    flip = ycoord is None and label_variable(group, dim) is None  # names stay in order
+    if lat is not None and np.isfinite(lat[0]).any() and np.isfinite(lat[-1]).any():
+        flip = np.nanmean(lat[-1]) > np.nanmean(lat[0])
+    return bool(flip)
 
 
 def show(console: Console, group, var, o: PlotOptions) -> None:
@@ -234,16 +248,7 @@ def show(console: Console, group, var, o: PlotOptions) -> None:
         preview(console, var)
         return
     plan = prepare(group, var, o)
-    mode, data, used, kept, stride, units = (
-        plan.mode,
-        plan.data,
-        plan.used,
-        plan.kept,
-        plan.stride,
-        plan.units,
-    )
-    shape, dims = var.shape, var.dimensions
-    line = selection_text(group, var, used)
+    line = selection_text(group, var, plan.used)
     if line is not None:
         console.print(line)
         if plan.auto:
@@ -254,20 +259,32 @@ def show(console: Console, group, var, o: PlotOptions) -> None:
                     style="dim",
                 )
             )
-    if not data.size:
-        console.print(Text("(nothing to plot: the selection has no values)", style="yellow"))
-        return
     width = o.width or console.width
     height = o.height or max(8, console.height - 7)
     ascii = o.ascii or console.color_system is None or console.no_color
+    _print(console, plot_lines(group, var, o, plan, width, height, ascii))
+
+
+def plot_lines(group, var, o: PlotOptions, plan: Plan, width, height, ascii) -> list[Text]:
+    """The title and the plot of a prepared selection, as lines of text."""
+    mode, data, used, kept, stride, units = (
+        plan.mode,
+        plan.data,
+        plan.used,
+        plan.kept,
+        plan.stride,
+        plan.units,
+    )
+    shape, dims = var.shape, var.dimensions
+    if not data.size:
+        return [Text("(nothing to plot: the selection has no values)", style="yellow")]
 
     if mode == "value":
-        console.print(
+        return [
             Text.assemble(
                 ("value  ", "dim"), (fmt_num(data.item(), 8), "bold"), f" {units}" if units else ""
             )
-        )
-        return
+        ]
 
     title = Text(var.name, style="bold cyan")
     if units:
@@ -278,25 +295,20 @@ def show(console: Console, group, var, o: PlotOptions) -> None:
     if mode == "hist":
         valid = int(np.isfinite(data).sum())
         title.append(f"  histogram of {valid:,} values", style="dim")
-        console.print(title)
-        _print(console, histogram(data.ravel(), bins=o.bins, max_width=width, ascii=ascii))
-        return
+        return [title, *histogram(data.ravel(), bins=o.bins, max_width=width, ascii=ascii)]
 
     if mode == "line":
         i = kept[0]
         positions = np.arange(shape[i])[used[i]]
         labels, xunits, _ = dim_labels(group, dims[i], positions)
         title.append(f"  along {dims[i]}" + (f" [{xunits}]" if xunits else ""), style="dim")
-        console.print(title)
-        _print(
-            console,
-            lineplot(data, max_width=width, max_rows=min(height, 25), ascii=ascii, xlabels=labels),
+        plot = lineplot(
+            data, max_width=width, max_rows=min(height, 25), ascii=ascii, xlabels=labels
         )
-        return
+        return [title, *plot]
 
     if plan.points is not None:
-        _show_points(console, var, plan, o, title, width, height, ascii)
-        return
+        return _points_lines(var, plan, o, title, width, height, ascii)
 
     # map
     yi, xi = kept
@@ -312,39 +324,38 @@ def show(console: Console, group, var, o: PlotOptions) -> None:
     note = geo_note(plan)
     if note:
         title.append(f"  {note}", style="dim")
-    console.print(title)
     if not np.isfinite(data).any():
-        console.print(Text("(all values in this slice are missing)", style="yellow"))
-        return
-    _print(
-        console,
-        heatmap(
-            data,
-            vmin=vmin,
-            vmax=vmax,
-            cmap=cmap,
-            max_width=width,
-            max_rows=height,
-            ascii=ascii,
-            ylabels=ylab,
-            xlabels=xlab,
-            units=units,
-        ),
+        return [title, Text("(all values in this slice are missing)", style="yellow")]
+    plot = heatmap(
+        data,
+        vmin=vmin,
+        vmax=vmax,
+        cmap=cmap,
+        max_width=width,
+        max_rows=height,
+        ascii=ascii,
+        ylabels=ylab,
+        xlabels=xlab,
+        units=units,
     )
+    return [title, *plot]
 
 
-def _show_points(console, var, plan: Plan, o: PlotOptions, title, width, height, ascii):
+def _points_lines(var, plan: Plan, o: PlotOptions, title, width, height, ascii) -> list[Text]:
     dim = var.dimensions[plan.kept[0]]
-    n = int(np.isfinite(plan.data).sum())
+    shown = np.isfinite(plan.data.ravel())
+    if o.bbox is not None:  # zoomed in: count the points in view
+        x0, x1, y0, y1 = o.bbox
+        y, x = plan.points[3], plan.points[4]
+        shown &= (x >= x0) & (x <= x1) & (y >= y0) & (y <= y1)
+    n = int(shown.sum())
     title.append(f"  map of {n:,} points along {dim}  {point_axis_title(plan)}", style="dim")
-    console.print(title)
     if not n:
-        console.print(Text("(all values in this slice are missing)", style="yellow"))
-        return
+        return [title, Text("(all values in this slice are missing)", style="yellow")]
     max_px, aspect = (height, 2.0) if ascii else (height * 2, 1.0)
     lw = 0
     for _ in range(2):  # the label width decides the room for the map, which sets the labels
-        grid, ycen, xcen = points_raster(plan, max(8, width - lw - 2), max_px, aspect)
+        grid, ycen, xcen = points_raster(plan, max(8, width - lw - 2), max_px, aspect, bbox=o.bbox)
         ylab = [fmt_num(v, 4) for v in ycen]
         new = max(len(ylab[0]), len(ylab[-1]), len(ylab[len(ylab) // 2]))
         if new <= lw:
@@ -364,8 +375,7 @@ def _show_points(console, var, plan: Plan, o: PlotOptions, title, width, height,
         units=plan.units,
         exact=True,
     )
-    _print(console, lines)
-    console.print(Text("each cell shows the mean of the points in it", style="dim"))
+    return [title, *lines, Text("each cell shows the mean of the points in it", style="dim")]
 
 
 def _print(console: Console, lines: list[Text]) -> None:
