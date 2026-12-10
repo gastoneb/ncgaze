@@ -94,6 +94,7 @@ Maps of mesh nodes zoom by region and always use every node.
 
 | option | effect |
 |---|---|
+| `--plot TYPE` | `map`, `line`, `spaghetti`, `hist` or `none`, instead of the type chosen automatically |
 | `-P`, `--plot-only` | skip the variable details |
 | `--cmap auto\|viridis\|rdbu\|blues\|gray` | `auto` uses diverging `rdbu` centred on 0 when the data straddles zero |
 | `--vmin`, `--vmax`, `--robust` | fix the colour scale, or scale to the 2nd–98th percentile |

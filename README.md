@@ -16,7 +16,7 @@ uvx ncgaze data.nc          # try it now: nothing to install
 - **Maps and plots in the terminal.** Colour maps, line plots, ensemble spaghetti and
   histograms that work over SSH on an HPC login node, with no display.
 - **Explore with the keyboard.** `-i` pans, zooms and steps through time. Each frame reads
-  only what is on screen, so a large file stays fast.
+  only what is on screen, so most large files stay fast.
 - **Select by meaning, not index.** `--sel time=2023-07-15`, `--sel lat=20..75`,
   `--sel station="Cedar Creek"`.
 - **NetCDF, Zarr, GRIB and HDF5,** local or in the cloud (`s3://`, `gs://`, `https://`,
@@ -54,12 +54,14 @@ from numcodecs, a zarr dependency.)
 ```
 ncgaze data.nc                      # overview: dimensions, coordinates, variables, attributes
 ncgaze data.nc -s                   # ... plus min / max / mean / std / % missing per variable
-ncgaze data.nc tas                  # one variable in detail, plus a colour map
+ncgaze data.nc tas                  # one variable in detail, plus a plot
+ncgaze data.nc tas --sel time=2023-07-15      # ... the map for one day
+ncgaze data.nc tas --sel lat=51,lon=-114      # ... the time series at one place
 ncgaze data.nc tas -i               # explore it full-screen: pan, zoom, step through time
-ncgaze store.zarr                   # Zarr v2 and v3 stores work the same way
-ncgaze s3://bucket/store.zarr       # ... also in the cloud (s3://, gs://, https://)
+ncgaze store.zarr                   # Zarr v2 and v3 stores (needs ncgaze[zarr])
+ncgaze s3://bucket/store.zarr       # ... in the cloud: s3://, gs://, https:// (needs ncgaze[remote])
 ncgaze data.nc --json               # the overview as JSON, for scripts
-ncgaze mcp                          # tools for Claude Code, Copilot, ... (optional)
+ncgaze mcp                          # tools for Claude Code, Copilot, ... (needs ncgaze[mcp])
 ```
 
 The [guide](docs/guide.md) has the details: [interactive maps](docs/guide.md#interactive-maps),
@@ -113,9 +115,9 @@ claude mcp add ncgaze -- uvx --from 'ncgaze[mcp]' ncgaze mcp
 | | `ncdump` / NCO | CDO | ncview | Panoply | xarray | **ncgaze** |
 |---|:-:|:-:|:-:|:-:|:-:|:-:|
 | Works over plain SSH, no display | ✓ | ✓ | – | – | ~ | ✓ |
-| Coordinate ranges and decoded dates at a glance | – | ✓ | ~ | ~ | ✓ | ✓ |
+| Coordinate ranges and decoded dates at a glance | ~ | ✓ | ~ | ~ | ✓ | ✓ |
 | Statistics per variable | ~ | ✓ | ~ | – | ✓ | ✓ |
-| Plots | – | – | ✓ | ✓ | ✓ | ✓ |
+| Plots | – | ~ | ✓ | ✓ | ✓ | ✓ |
 | Select by coordinate value | ✓ | ✓ | – | – | ✓ | ✓ |
 | Pan, zoom and step through time interactively | – | – | ✓ | ✓ | ~ | ✓ |
 | Reads GRIB | – | ✓ | – | ✓ | ~ | ✓ |
