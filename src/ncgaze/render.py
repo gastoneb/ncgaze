@@ -79,6 +79,15 @@ def overview(console: Console, info: dict, full_attrs: bool) -> None:
     if info.get("disk_format") and info["disk_format"] not in fmt:
         fmt += f" ({info['disk_format']})"
     grid.add_row("format", fmt)
+    if info["format"] == "HDF5":
+        grid.add_row(
+            "",
+            Text(
+                "written without named dimensions, so they are numbered phony_dim_0, "
+                "phony_dim_1, …; select along them by index (--isel phony_dim_0=0)",
+                style="dim",
+            ),
+        )
     if info.get("size_bytes") is not None:
         grid.add_row("size", human_bytes(info["size_bytes"]))
     ndims = len(root["dimensions"])
@@ -175,7 +184,7 @@ def _vars_table(variables: list[dict]) -> Table:
         pad_edge=False,
     )
     t.add_column("name / description", overflow="fold", min_width=16)
-    t.add_column("dimensions", overflow="fold")
+    t.add_column("dimensions", overflow="fold", min_width=14)
     t.add_column("shape", justify="right", no_wrap=True)
     t.add_column("type", style="magenta", no_wrap=True)
     t.add_column("units", style="green", no_wrap=True)

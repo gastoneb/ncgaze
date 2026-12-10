@@ -166,3 +166,41 @@ def make_points(path: str, n: int = 3000) -> str:
         head.coordinates = "x y"
         head[:] = (x - 400_000) / 1000 + np.arange(3)[:, None]  # rising eastward
     return path
+
+
+def make_grib(path: str) -> str:
+    """A GRIB2 file mixing levels as forecast downloads do: 2 m temperature, 10 m wind and
+    temperature on two pressure levels, at two times, on a 5 x 8 grid. The 2 m and 10 m
+    fields keep it from forming one dataset."""
+    import eccodes
+
+    with open(path, "wb") as f:
+        for hour in (0, 12):
+            for name, level_type, level, base in (
+                ("2t", "heightAboveGround", 2, 280.0),
+                ("10u", "heightAboveGround", 10, 5.0),
+                ("t", "isobaricInhPa", 850, 270.0),
+                ("t", "isobaricInhPa", 500, 250.0),
+            ):
+                h = eccodes.codes_grib_new_from_samples("regular_ll_sfc_grib2")
+                for key, value in {
+                    "Ni": 8,
+                    "Nj": 5,
+                    "latitudeOfFirstGridPointInDegrees": 60.0,
+                    "latitudeOfLastGridPointInDegrees": 40.0,
+                    "longitudeOfFirstGridPointInDegrees": 0.0,
+                    "longitudeOfLastGridPointInDegrees": 35.0,
+                    "iDirectionIncrementInDegrees": 5.0,
+                    "jDirectionIncrementInDegrees": 5.0,
+                    "dataDate": 20240101,
+                    "dataTime": hour * 100,
+                    "shortName": name,
+                    "typeOfLevel": level_type,
+                    "level": level,
+                }.items():
+                    eccodes.codes_set(h, key, value)
+                values = base + hour / 12 + np.arange(40.0) / 10  # rises along each row
+                eccodes.codes_set_values(h, values)
+                eccodes.codes_write(h, f)
+                eccodes.codes_release(h)
+    return path

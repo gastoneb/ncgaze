@@ -349,9 +349,14 @@ def mask_and_scale(raw: np.ndarray, attrs: dict, fill) -> np.ma.MaskedArray:
 
 
 def open_dataset(path: str):
-    """Open a NetCDF file (or OPeNDAP URL) with netCDF4, or a Zarr store with the adapter."""
+    """Open a NetCDF or HDF5 file (or OPeNDAP URL) with netCDF4, and a Zarr store or GRIB
+    file with its adapter."""
     if is_zarr(path):
         return open_zarr(path)
+    from .gribstore import is_grib, open_grib
+
+    if is_grib(path):
+        return open_grib(path)
     import netCDF4
 
     if not is_url(path):

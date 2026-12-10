@@ -58,14 +58,14 @@ examples:
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="ncgaze",
-        description="Summarize and visualize NetCDF files and Zarr stores in the terminal.",
+        description="Summarize and visualize NetCDF, GRIB, HDF5 and Zarr data in the terminal.",
         epilog=EPILOG,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     p.add_argument(
         "file",
-        help="NetCDF file, Zarr store (a directory, or an s3://, gs:// or https:// URL), "
-        "or OPeNDAP URL",
+        help="NetCDF, GRIB or HDF5 file, Zarr store (a directory, or an s3://, gs:// or "
+        "https:// URL), or OPeNDAP URL",
     )
     p.add_argument("variable", nargs="?", help="variable to inspect and plot (name or group/path)")
     p.add_argument("-g", "--group", help="group to summarize or look in (e.g. /forecast)")

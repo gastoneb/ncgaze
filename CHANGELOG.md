@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- GRIB files, editions 1 and 2, through cfgrib and ecCodes, which are now installed with
+  ncgaze (#6). Files mixing kinds of levels are split into groups, no field is left out, and
+  no index file is written next to the data.
+- Plain HDF5 files are labelled HDF5 rather than NetCDF-4, with a note on their numbered
+  phony_dim dimensions; compound types are named by their fields; an empty selection says so
+  instead of reporting all values missing.
 - Bolder line plots (#8). Terminal plots were faded by the style of their axis labels: the
   line was dimmed, and so was the top half of each pixel in colour maps. The line is now
   two braille dots thick, in bold, in the terminal's text colour; PNG lines are thicker.
