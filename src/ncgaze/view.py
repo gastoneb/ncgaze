@@ -12,6 +12,7 @@ from rich.console import Console
 from rich.text import Text
 
 from . import NcGazeError
+from .coast import coastline
 from .coords import (
     attr,
     dim_labels,
@@ -57,6 +58,7 @@ class PlotOptions:
     bins: int = 20
     limit: int | None = None  # values read at most (default: LIMITS for the plot type)
     bbox: tuple | None = None  # maps of points: (x0, x1, y0, y1) to draw, in their units
+    coast: bool = True  # draw coastlines over terminal maps of latitude by longitude
 
 
 @dataclass
@@ -412,7 +414,7 @@ def plot_lines(group, var, o: PlotOptions, plan: Plan, width, height, ascii) -> 
 
     # map
     yi, xi = kept
-    data, (ylab, yunits, _), (xlab, xunits, _) = map_axes(group, var, plan)
+    data, (ylab, yunits, ynum), (xlab, xunits, xnum) = map_axes(group, var, plan)
     vmin, vmax, cmap = scale(data, o)
     title.append(
         f"  y: {dims[yi]}"
@@ -437,8 +439,27 @@ def plot_lines(group, var, o: PlotOptions, plan: Plan, width, height, ascii) -> 
         ylabels=ylab,
         xlabels=xlab,
         units=units,
+        outline=_coast(group, (dims[xi], xnum), (dims[yi], ynum)) if o.coast else None,
     )
     return [title, *plot]
+
+
+def _coast(group, x, y) -> np.ndarray | None:
+    """The coastline for a map of latitude by longitude, from each axis's (dimension, values)."""
+    kinds = []
+    for dim, values in (x, y):
+        c = find_coord(group, dim)
+        if c is None or values is None or len(values) < 2 or not np.isfinite(values).all():
+            return None
+        step = np.diff(values)
+        if not ((step > 0).all() or (step < 0).all()):
+            return None
+        units = str(attr(c, "units", "") or "").lower()
+        rotated = str(attr(c, "standard_name", "") or "").startswith("grid_")
+        kinds.append(geo_kind(c) if units.startswith("degree") and not rotated else None)
+    if set(kinds) != {"lat", "lon"}:
+        return None
+    return coastline(x[1], y[1], x_is_lon=kinds[0] == "lon")
 
 
 def _points_lines(var, plan: Plan, o: PlotOptions, title, width, height, ascii) -> list[Text]:

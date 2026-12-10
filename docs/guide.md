@@ -82,6 +82,7 @@ ncgaze heads.nc head -i --sel time=2001-07-01    # start on a given day
 | `v` | show another variable (keeps the day, level and zoom when they apply) |
 | `f` | freeze the colour scale at what is shown, or free it (frozen by default, so layers compare like with like) |
 | `c`, `r` | next colour map; robust colour scale (2nd to 98th percentile) |
+| `o` | coastlines on or off |
 | `p` | save what is shown as a PNG (needs the `png` extra) |
 | `0` | back to the whole map |
 | `?`, `q` | help, quit |
@@ -98,6 +99,7 @@ Maps of mesh nodes zoom by region and always use every node.
 | `-P`, `--plot-only` | skip the variable details |
 | `--cmap auto\|viridis\|rdbu\|blues\|gray` | `auto` uses diverging `rdbu` centred on 0 when the data straddles zero |
 | `--vmin`, `--vmax`, `--robust` | fix the colour scale, or scale to the 2nd–98th percentile |
+| `--no-coast` | no coastlines: otherwise terminal maps of latitude and longitude show them, if at least 10° across |
 | `--width`, `--height` | plot size (default: the terminal) |
 | `--ascii`, `--color always\|never` | plain ASCII (automatic when piped or `NO_COLOR` is set), or force colour |
 | `--png FILE` | also save the plot as a PNG image (needs the `png` extra) |
