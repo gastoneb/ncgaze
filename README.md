@@ -146,7 +146,11 @@ ncgaze heads.nc head -i --sel time=2001-07-01    # start on a given day
 | `+` `-` | zoom in, out |
 | `[` `]`, `{` `}` | previous or next layer (time, level, ensemble member), or ten at a time |
 | `Tab` | choose which dimension `[` `]` step through |
-| `f` | freeze or free the colour scale (frozen by default, so layers compare like with like) |
+| `g` | go to a value of that dimension: a date, a level, or `#12` for the 12th |
+| `v` | show another variable (keeps the day, level and zoom when they apply) |
+| `f` | freeze the colour scale at what is shown, or free it (frozen by default, so layers compare like with like) |
+| `c`, `r` | next colour map; robust colour scale (2nd to 98th percentile) |
+| `p` | save what is shown as a PNG |
 | `0` | back to the whole map |
 | `?`, `q` | help, quit |
 
