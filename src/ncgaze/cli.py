@@ -130,7 +130,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--no-coast",
         dest="coast",
         action="store_false",
-        help="no coastlines over maps of latitude and longitude",
+        help="no coastlines over maps",
     )
     v.add_argument("--bins", type=int, default=20, help="histogram bins (default 20)")
     v.add_argument("--width", type=int, help="plot width in characters (default: terminal)")

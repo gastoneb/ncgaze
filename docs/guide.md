@@ -99,7 +99,7 @@ Maps of mesh nodes zoom by region and always use every node.
 | `-P`, `--plot-only` | skip the variable details |
 | `--cmap auto\|viridis\|rdbu\|blues\|gray` | `auto` uses diverging `rdbu` centred on 0 when the data straddles zero |
 | `--vmin`, `--vmax`, `--robust` | fix the colour scale, or scale to the 2nd–98th percentile |
-| `--no-coast` | no coastlines: otherwise terminal maps of latitude and longitude show them, if at least 10° across |
+| `--no-coast` | no coastlines: otherwise terminal maps at least 10° across show them, on grids of latitude and longitude, of a projection or rotated pole named by `grid_mapping` (CF parameters, or an EPSG code for UTM and the common polar grids), or with 2-D latitude and longitude |
 | `--width`, `--height` | plot size (default: the terminal) |
 | `--ascii`, `--color always\|never` | plain ASCII (automatic when piped or `NO_COLOR` is set), or force colour |
 | `--png FILE` | also save the plot as a PNG image (needs the `png` extra) |
