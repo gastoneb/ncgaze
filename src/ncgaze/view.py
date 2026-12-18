@@ -12,7 +12,7 @@ from rich.console import Console
 from rich.text import Text
 
 from . import NcGazeError
-from .coast import coastline
+from .coast import coastline, coastline_curvilinear, coastline_projected
 from .coords import (
     attr,
     dim_labels,
@@ -28,6 +28,7 @@ from .coords import (
     point_coords,
 )
 from .plot import BEHIND, heatmap, histogram, lineplot
+from .projection import project, resolve
 from .selection import build_index, read, read_subset, slice_len
 
 LIMITS = {
@@ -58,7 +59,7 @@ class PlotOptions:
     bins: int = 20
     limit: int | None = None  # values read at most (default: LIMITS for the plot type)
     bbox: tuple | None = None  # maps of points: (x0, x1, y0, y1) to draw, in their units
-    coast: bool = True  # draw coastlines over terminal maps of latitude by longitude
+    coast: bool = True  # draw coastlines over terminal maps
 
 
 @dataclass
@@ -439,27 +440,121 @@ def plot_lines(group, var, o: PlotOptions, plan: Plan, width, height, ascii) -> 
         ylabels=ylab,
         xlabels=xlab,
         units=units,
-        outline=_coast(group, (dims[xi], xnum), (dims[yi], ynum)) if o.coast else None,
+        outline=_coast(group, var, plan, xnum, ynum) if o.coast else None,
     )
     return [title, *plot]
 
 
-def _coast(group, x, y) -> np.ndarray | None:
-    """The coastline for a map of latitude by longitude, from each axis's (dimension, values)."""
-    kinds = []
-    for dim, values in (x, y):
-        c = find_coord(group, dim)
-        if c is None or values is None or len(values) < 2 or not np.isfinite(values).all():
-            return None
-        step = np.diff(values)
-        if not ((step > 0).all() or (step < 0).all()):
-            return None
-        units = str(attr(c, "units", "") or "").lower()
-        rotated = str(attr(c, "standard_name", "") or "").startswith("grid_")
-        kinds.append(geo_kind(c) if units.startswith("degree") and not rotated else None)
-    if set(kinds) != {"lat", "lon"}:
+def _coast(group, var, plan: Plan, xnum, ynum) -> np.ndarray | None:
+    """The coastline over a map: of latitude by longitude, of a grid mapping's x and y (a
+    projection or a rotated pole), or of a curvilinear grid's cells with 2-D latitude and
+    longitude. xnum and ynum are the axes' values as drawn, ynum from the top."""
+    yi, xi = plan.kept
+    axes = [_coast_axis(group, var.dimensions[i], v) for i, v in ((xi, xnum), (yi, ynum))]
+    if all(axes):
+        (_, xkind, xs), (_, ykind, ys) = axes
+        if {xkind, ykind} == {"lat", "lon"}:
+            return coastline(xs, ys, x_is_lon=xkind == "lon")
+        mapping = grid_mapping(group, var)
+        mapping = resolve(mapping) if mapping is not None else None
+        forward = project(mapping) if mapping is not None else None
+        if forward is not None:
+            placed = _coast_mapped(mapping, forward, axes)
+            if placed is not None:
+                return placed
+    geo = {_true_geo(c): (c, v) for c, v in plan.geo}
+    if "lat" not in geo or "lon" not in geo:
         return None
-    return coastline(x[1], y[1], x_is_lon=kinds[0] == "lon")
+    lat, lon = (_degrees(*geo[k]) for k in ("lat", "lon"))
+    if map_flipped(group, var, plan):
+        lat, lon = lat[::-1], lon[::-1]
+    return coastline_curvilinear(lat, lon)
+
+
+_LENGTH_UNITS = {"m": 1.0, "metre": 1.0, "meter": 1.0, "km": 1000.0, "kilometre": 1000.0}
+_LENGTH_UNITS |= {"metres": 1.0, "meters": 1.0, "kilometres": 1000.0, "kilometers": 1000.0}
+_LENGTH_UNITS["kilometer"] = 1000.0
+_ANGLE_UNITS = {"rad", "radian", "radians"}
+
+
+def _coast_axis(group, dim: str, values):
+    """(coordinate, kind, values) of a map axis with a monotonic coordinate, else None. The
+    kind is lat or lon, rlat or rlon (a rotated pole), x or y (a projection), or None."""
+    c = find_coord(group, dim)
+    if c is None or values is None or len(values) < 2 or not np.isfinite(values).all():
+        return None
+    step = np.diff(values)
+    if not ((step > 0).all() or (step < 0).all()):
+        return None
+    name = str(attr(c, "standard_name", "") or "").lower()
+    units = str(attr(c, "units", "") or "").lower()
+    if name in ("grid_longitude", "grid_latitude"):
+        kind = "rlon" if name == "grid_longitude" else "rlat"
+    elif name.startswith(("projection_x_", "projection_y_")):
+        kind = name[11]
+    elif units.startswith("degree") and geo_kind(c):
+        kind = geo_kind(c)
+    else:
+        kind = {"X": "x", "Y": "y"}.get(str(attr(c, "axis", "") or "").upper())
+    return c, kind, values
+
+
+def grid_mapping(group, var):
+    """The variable named by var's grid_mapping attribute (its first, in CF's extended form)."""
+    names = str(attr(var, "grid_mapping", "") or "").split()
+    if not names:
+        return None
+    name = names[0].rstrip(":")
+    g = group
+    while g is not None:
+        if name in g.variables:
+            return g.variables[name]
+        g = g.parent
+    return None
+
+
+def _coast_mapped(mapping, forward, axes) -> np.ndarray | None:
+    (xc, xkind, xs), (yc, ykind, ys) = axes
+    name = mapping["grid_mapping_name"]
+    units = [str(attr(c, "units", "") or "").lower() for c in (xc, yc)]
+    if name == "rotated_latitude_longitude":
+        if not all(u.startswith("degree") for u in units):
+            return None
+        if {xkind, ykind} == {"x", "y"}:  # rlon and rlat by their axis attribute only
+            xkind, ykind = ("rlon", "rlat") if xkind == "x" else ("rlat", "rlon")
+        if {xkind, ykind} != {"rlat", "rlon"}:
+            return None
+        return coastline(xs, ys, x_is_lon=xkind == "rlon", forward=forward)
+    if units[0] != units[1]:
+        return None
+    if name == "geostationary":  # angles in radians, or CF's metres: the angle times the height
+        height = float(mapping["perspective_point_height"])
+        scan = forward
+        forward = lambda lon, lat: tuple(v * height for v in scan(lon, lat))  # noqa: E731
+    if units[0] in _ANGLE_UNITS and name == "geostationary":
+        metres = height
+    elif units[0] in _LENGTH_UNITS:
+        metres = _LENGTH_UNITS[units[0]]
+    else:
+        return None
+    if xkind is None and ykind is None:  # no standard_name or axis: x along, y up, as in CF
+        xkind, ykind = "x", "y"
+    if {xkind, ykind} != {"x", "y"}:
+        return None
+    if metres != 1:
+        in_metres = forward
+        forward = lambda lon, lat: tuple(v / metres for v in in_metres(lon, lat))  # noqa: E731
+    if xkind == "x":
+        return coastline_projected(xs, ys, forward, metres)
+    swapped = coastline_projected(ys, xs, lambda lon, lat: forward(lon, lat)[::-1], metres)
+    return None if swapped is None else swapped[:, ::-1]
+
+
+def _true_geo(c) -> str | None:
+    """lat or lon for true latitude and longitude, not a rotated pole's."""
+    if str(attr(c, "standard_name", "") or "").lower().startswith("grid_"):
+        return None
+    return geo_kind(c)
 
 
 def _points_lines(var, plan: Plan, o: PlotOptions, title, width, height, ascii) -> list[Text]:
