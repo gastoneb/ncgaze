@@ -146,11 +146,27 @@ def test_parse_selection():
 
 
 @pytest.mark.parametrize("shape", [(), (7,), (5, 3), (4, 6, 5), (3, 0, 2)])
-def test_blocks_tile_exactly(shape):
+@pytest.mark.parametrize("chunks", [None, "chunks"])
+def test_blocks_tile_exactly(shape, chunks):
+    chunks = [max(1, n // 2) for n in shape] if chunks else None
     seen = np.zeros(shape, dtype=int)
-    for idx in blocks(shape, limit=7):
+    for idx in blocks(shape, limit=7, chunks=chunks):
         seen[idx if idx else ...] += 1
     assert (seen == 1).all()
+
+
+@pytest.mark.parametrize("chunks", [(1, 30, 40), (100, 5, 5), (7, 11, 13)])
+def test_blocks_read_each_chunk_once(chunks):
+    """Stores chunked by time step or for time series are read alike: each chunk once."""
+    shape = (100, 30, 40)
+    reads = np.zeros([math.ceil(n / c) for n, c in zip(shape, chunks, strict=True)], dtype=int)
+    for idx in blocks(shape, limit=5000, chunks=chunks):
+        grid = [
+            slice(s.start // c, math.ceil(min(s.stop, n) / c))
+            for s, c, n in zip(idx, chunks, shape, strict=True)
+        ]
+        reads[tuple(grid)] += 1
+    assert (reads == 1).all()
 
 
 def test_stats_blockwise(tmp_path):

@@ -5,6 +5,7 @@ from __future__ import annotations
 import difflib
 import math
 import os
+import time
 
 import numpy as np
 
@@ -23,6 +24,7 @@ from .coords import (
     py,
 )
 from .stats import compute_stats
+from .zarrstore import ZarrVariable
 
 
 def walk(group):
@@ -156,16 +158,22 @@ def storage(var) -> dict:
     return out
 
 
-REMOTE_COORD_CHUNKS = 64  # beyond this, a remote coordinate is summarized from its ends
+# Beyond this many chunks, a coordinate is summarized from its ends (1-D) or its range is
+# left out (2-D): each chunk is a file or a request. MUR SST's time axis is 6443 values in
+# 1289 chunks; a store written a time step at a time can have one chunk per value.
+REMOTE_COORD_CHUNKS, LOCAL_COORD_CHUNKS = 64, 256
 
 
-def _many_remote_chunks(var) -> bool:
-    """Whether reading a remote Zarr coordinate in full would take many requests (one per
-    chunk): MUR SST's time axis is 6443 values in 1289 chunks."""
-    if getattr(var.group(), "read_limit", None) is None:  # local files and OPeNDAP
+def _many_chunks(var) -> bool:
+    """Whether reading a Zarr coordinate in full would read too many chunks (see above)."""
+    if not isinstance(var, ZarrVariable):  # netCDF reads many small chunks from one file
         return False
     chunks = var.chunking()
-    return chunks != "contiguous" and math.ceil(var.shape[0] / chunks[0]) > REMOTE_COORD_CHUNKS
+    if chunks == "contiguous":
+        return False
+    count = math.prod(math.ceil(n / c) for n, c in zip(var.shape, chunks, strict=True))
+    remote = getattr(var.group(), "read_limit", None) is not None
+    return count > (REMOTE_COORD_CHUNKS if remote else LOCAL_COORD_CHUNKS)
 
 
 def coord_summary(var) -> dict:
@@ -173,7 +181,7 @@ def coord_summary(var) -> dict:
     out: dict = {"n": n, "units": str(attr(var, "units", "") or "")}
     if n == 0:
         return out
-    full = n <= 5_000_000 and not _many_remote_chunks(var)
+    full = n <= 5_000_000 and not _many_chunks(var)
     vals = (
         as_float(var[:]) if full else np.concatenate([as_float(var[0:2]), as_float(var[n - 1 : n])])
     )
@@ -204,7 +212,8 @@ def geo_summary(var) -> list[dict]:
         entry = {"name": c.name, "dimensions": list(c.dimensions)}
         entry["units"] = str(attr(c, "units", "") or "")
         n = int(np.prod(c.shape, dtype=np.int64))
-        values = as_float(c[...]) if n <= 5_000_000 else np.array([])  # skip huge ones
+        small = n <= 5_000_000 and not _many_chunks(c)
+        values = as_float(c[...]) if small else np.array([])  # skip huge or scattered ones
         if np.isfinite(values).any():
             entry["min"], entry["max"] = float(np.nanmin(values)), float(np.nanmax(values))
         out.append(entry)
@@ -268,29 +277,48 @@ def describe_group(group, stats: bool = False) -> dict:
     }
 
 
-def _size(path: str) -> int | None:
+SIZE_SECONDS = 0.5  # adding up a Zarr store's files stops here: some have millions
+
+
+def _size(path: str) -> tuple[int | None, bool]:
+    """(bytes on disk, whether that is all of them)."""
     if os.path.isfile(path):
-        return os.path.getsize(path)
-    if os.path.isdir(path):  # a Zarr store
-        return sum(
-            os.path.getsize(os.path.join(root, f))
-            for root, _, files in os.walk(path)
-            for f in files
-        )
-    return None
+        return os.path.getsize(path), True
+    if not os.path.isdir(path):
+        return None, True
+    total, stop, todo = 0, time.monotonic() + SIZE_SECONDS, [path]
+    seen = 0
+    while todo:
+        try:
+            with os.scandir(todo.pop()) as entries:
+                for e in entries:
+                    seen += 1
+                    if seen % 1000 == 0 and time.monotonic() > stop:
+                        return total, False
+                    if e.is_dir(follow_symlinks=False):
+                        todo.append(e.path)
+                    elif e.is_file():
+                        total += e.stat().st_size
+        except OSError:
+            continue
+    return total, True
 
 
 def describe_file(path: str, ds, group, stats: bool = False) -> dict:
     fmt, disk = getattr(ds, "data_model", None), getattr(ds, "disk_format", None)
     if fmt == "NETCDF4" and plain_hdf5(ds):
         fmt, disk = "HDF5", None
-    return {
+    size, whole = _size(path)
+    out = {
         "file": path if "://" in path else os.path.abspath(path),
-        "size_bytes": _size(path),
+        "size_bytes": size,
         "format": fmt,
         "disk_format": disk,
         "root": describe_group(group, stats),
     }
+    if not whole:
+        out["size_partial"] = True  # size_bytes is what was counted in SIZE_SECONDS
+    return out
 
 
 def plain_hdf5(ds) -> bool:

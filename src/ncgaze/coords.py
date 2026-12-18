@@ -308,10 +308,22 @@ def dim_labels(group, dim: str, positions) -> tuple[list[str], str, np.ndarray |
             values = names[:]
             return [str(values[int(p)]) for p in positions], "", None
         return [str(int(p)) for p in positions], "", None
-    vals = as_float(c[:])[positions]
+    vals = _values_at(c, positions)
     if is_time(c):
         return [s or "missing" for s in decode_time(c, vals)], "", vals
     return [fmt_num(v) for v in vals], str(attr(c, "units", "") or ""), vals
+
+
+def _values_at(c, positions: np.ndarray) -> np.ndarray:
+    """c's values at positions, reading only the part of it they span (or each one alone, if
+    there are few): a coordinate in thousands of chunks is a file or request per chunk."""
+    if not positions.size:
+        return np.array([], dtype=float)
+    positions = positions % c.shape[0]
+    if positions.size <= 4:
+        return np.array([as_float(c[int(p)]).item() for p in positions])
+    lo, hi = int(positions.min()), int(positions.max())
+    return as_float(c[lo : hi + 1])[positions - lo]
 
 
 def ordinal(n: int) -> str:

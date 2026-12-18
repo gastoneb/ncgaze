@@ -14,28 +14,38 @@ BLOCK = 1 << 22  # elements read per block (~32 MB as float64)
 PROGRESS: list = []  # callables given (variable, values read, values in all) after each block
 
 
-def blocks(shape, limit: int = BLOCK):
-    """Yield index tuples that tile an array of `shape` in blocks of at most ~`limit` elements."""
+def blocks(shape, limit: int = BLOCK, chunks=None):
+    """Yield index tuples that tile an array of `shape` in blocks of about `limit` elements.
+
+    Blocks are made of whole chunks, so each chunk is read once: a block cut across chunks
+    would decode them again for every block, and a store chunked for time series would be
+    read once per few time steps. A chunk larger than `limit` is a block of its own.
+    """
     shape = tuple(int(n) for n in shape)
     if not shape:
         yield ()
         return
     if math.prod(shape) == 0:
         return
-    # Find the outermost axis from which everything inward fits in one block.
-    axis, inner = len(shape), 1
-    while axis > 0 and inner * shape[axis - 1] <= limit:
-        axis -= 1
-        inner *= shape[axis]
-    rest = (slice(None),) * (len(shape) - axis)
-    if axis == 0:
-        yield rest
-        return
-    split = axis - 1  # this axis is cut into chunks; axes before it are iterated one by one
-    step = max(1, limit // inner)
-    for outer in itertools.product(*(range(n) for n in shape[:split])):
-        for start in range(0, shape[split], step):
-            yield (*outer, slice(start, start + step), *rest)
+    if chunks is None or isinstance(chunks, str):  # contiguous
+        chunks = [1] * len(shape)
+    block = [min(int(c), n) for c, n in zip(chunks, shape, strict=True)]
+    for i in reversed(range(len(shape))):  # grow from the innermost axis out, whole chunks
+        others = math.prod(block) // block[i]
+        fit = max(1, limit // others) // block[i] * block[i]
+        block[i] = min(shape[i], max(block[i], fit))
+        if block[i] < shape[i]:
+            break
+    starts = itertools.product(*(range(0, n, b) for n, b in zip(shape, block, strict=True)))
+    for start in starts:
+        yield tuple(slice(a, a + b) for a, b in zip(start, block, strict=True))
+
+
+def _chunks(var):
+    try:
+        return var.chunking()
+    except (AttributeError, RuntimeError):
+        return None
 
 
 def compute_stats(var, limit: int = BLOCK) -> dict | None:
@@ -47,7 +57,7 @@ def compute_stats(var, limit: int = BLOCK) -> dict | None:
     mean = m2 = 0.0
     vmin, vmax = math.inf, -math.inf
     size = math.prod(var.shape)
-    for idx in blocks(var.shape, limit):
+    for idx in blocks(var.shape, limit, _chunks(var)):
         a = as_float(dap_get(var, idx) if idx else var[...]).ravel()
         total += a.size
         for listener in PROGRESS:

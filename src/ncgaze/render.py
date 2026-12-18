@@ -89,7 +89,11 @@ def overview(console: Console, info: dict, full_attrs: bool) -> None:
             ),
         )
     if info.get("size_bytes") is not None:
-        grid.add_row("size", human_bytes(info["size_bytes"]))
+        size = human_bytes(info["size_bytes"])
+        grid.add_row(
+            "size",
+            f"more than {size} (too many files to count)" if info.get("size_partial") else size,
+        )
     ndims = len(root["dimensions"])
     contents = f"{ndims} dimension{'s' * (ndims != 1)} · {nvars} variable{'s' * (nvars != 1)}"
     if ngroups:
