@@ -16,6 +16,7 @@ import base64
 import contextlib
 import os
 import sys
+import threading
 import time
 from collections import OrderedDict
 
@@ -137,8 +138,17 @@ def build_server(files: Files):
     async def on_list_tools(ctx, params):
         return types.ListToolsResult(tools=tools)
 
+    # One call at a time: libnetcdf and HDF5 are not thread-safe, and a call's notes are
+    # collected in one list (selection.LISTENERS).
+    lock = threading.Lock()
+
+    def work(name: str, arguments: dict | None) -> Result:
+        with lock:
+            return call(files, name, arguments)
+
     async def on_call_tool(ctx, params):
-        result = call(files, params.name, params.arguments)
+        # In a worker thread, so a long read leaves the server free to answer pings meanwhile.
+        result = await asyncio.to_thread(work, params.name, params.arguments)
         content = [types.TextContent(type="text", text=result.text)]
         if result.image is not None:
             content.append(
