@@ -4,6 +4,7 @@ read over HTTP."""
 import functools
 import json
 import math
+import os
 import sys
 import threading
 import time
@@ -355,3 +356,21 @@ def test_stats_and_steps_alike_in_any_chunking(tmp_path, chunks):
         calls.clear()
         v[3, 0:2, :]  # another region: read alone, as it may be a pan, not a step
         assert len(calls) == 1
+
+
+def test_files_reopens_a_store_appended_to(tmp_path):
+    path, data = chunked_store(tmp_path / "grows.zarr", (1, 6, 8))
+    for folder in (tmp_path / "grows.zarr", *(tmp_path / "grows.zarr").rglob("*")):
+        os.utime(folder, (1, 1))  # an old store: what the append writes is newer
+    files = Files()
+    first = files.toolbox(path)
+    assert first.ds["v"].shape == (40, 6, 8)
+    more = xr.Dataset(
+        {"v": (("time", "y", "x"), data[:2])},
+        coords={"time": [40.0, 41.0], "y": np.arange(6.0), "x": np.arange(8.0)},
+    )
+    more.to_zarr(path, append_dim="time", consolidated=False)
+    os.utime(path, (1, 1))  # the store's own folder may keep its time
+    box = files.toolbox(path)
+    assert box is not first and box.ds["v"].shape == (42, 6, 8)
+    files.close()

@@ -14,6 +14,7 @@ from __future__ import annotations
 import base64
 import contextlib
 import importlib
+import json
 import math
 import os
 import re
@@ -64,6 +65,38 @@ def is_zarr(path: str) -> bool:
     if p.endswith(".zarr"):
         return True
     return os.path.isdir(p) and any(os.path.exists(os.path.join(p, m)) for m in ZARR_MARKERS)
+
+
+METADATA = ("zarr.json", ".zmetadata", ".zgroup", ".zarray", ".zattrs")
+
+
+def modified(path: str) -> float:
+    """When a local file or Zarr store last changed. Appending to a store rewrites the
+    metadata in its folders and may leave the store's own folder as it was, so the metadata of
+    every group and array counts. Chunks are never listed: a store can have millions."""
+    latest = os.path.getmtime(path)
+    if not os.path.isdir(path):
+        return latest
+    todo = [path]
+    while todo:
+        folder = todo.pop()
+        for name in METADATA:
+            with contextlib.suppress(OSError):
+                latest = max(latest, os.path.getmtime(os.path.join(folder, name)))
+        if _is_group(folder):
+            with contextlib.suppress(OSError), os.scandir(folder) as entries:
+                todo += [e.path for e in entries if e.is_dir(follow_symlinks=False)]
+    return latest
+
+
+def _is_group(folder: str) -> bool:
+    if os.path.exists(os.path.join(folder, ".zgroup")):
+        return True
+    try:
+        with open(os.path.join(folder, "zarr.json"), "rb") as f:
+            return json.load(f).get("node_type") == "group"
+    except (OSError, ValueError, AttributeError):
+        return False
 
 
 def open_zarr(path: str) -> ZarrDataset:

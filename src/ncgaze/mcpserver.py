@@ -22,7 +22,7 @@ from collections import OrderedDict
 from . import NcGazeError, __version__
 from .tools import TOOLS as BASE_TOOLS
 from .tools import Result, Toolbox
-from .zarrstore import is_url, open_dataset
+from .zarrstore import is_url, modified, open_dataset
 
 INSTRUCTIONS = """\
 ncgaze reads NetCDF, GRIB and HDF5 files, Zarr stores (local or s3://, gs://, https://) and
@@ -80,7 +80,7 @@ class Files:
             raise NcGazeError(
                 f"no such file or directory: {path} (working directory: {os.getcwd()})"
             )
-        stamp = time.monotonic() if url else os.path.getmtime(full)
+        stamp = time.monotonic() if url else modified(full)
         hit = self._open.get(full)
         if hit and (stamp - hit[0] < self.URL_TTL if url else hit[0] == stamp):
             self._open.move_to_end(full)
