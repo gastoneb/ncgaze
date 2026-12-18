@@ -3,6 +3,7 @@ read over HTTP."""
 
 import functools
 import json
+import math
 import sys
 import threading
 import time
@@ -304,3 +305,53 @@ def test_string_coordinates_label_a_selection(tmp_path):
     assert not r.is_error, r.text
     assert "domain=ab" in json.loads(r.text)["selection"]["node"]
     assert main([store, "snw", "--isel", "node=2", "-P"]) == 0
+
+
+# --- stores chunked badly for what is asked of them (#18) --------------------------------
+
+
+def chunked_store(path, chunks, time_chunk=1):
+    """A store of 40 times x 6 x 8 in the given chunks, with its time in chunks of time_chunk."""
+    data = np.arange(40 * 6 * 8, dtype="f4").reshape(40, 6, 8)
+    ds = xr.Dataset(
+        {"v": (("time", "y", "x"), data)},
+        coords={"time": np.arange(40.0), "y": np.arange(6.0), "x": np.arange(8.0)},
+    )
+    ds.time.attrs["units"] = "hours since 2000-01-01"
+    enc = {"v": {"chunks": chunks}, "time": {"chunks": (time_chunk,)}}
+    ds.to_zarr(path, mode="w", encoding=enc, consolidated=False)
+    return str(path), data
+
+
+def test_overview_of_a_store_in_many_files(tmp_path, monkeypatch):
+    path, _ = chunked_store(tmp_path / "many.zarr", (1, 1, 1))  # 1920 chunk files
+    monkeypatch.setattr(describe, "LOCAL_COORD_CHUNKS", 10)
+    monkeypatch.setattr(describe, "SIZE_SECONDS", 0)
+    with open_dataset(path) as ds:
+        info = describe.describe_file(path, ds, ds)
+    assert info["size_partial"] and info["size_bytes"] > 0
+    time = next(v for v in info["root"]["variables"] if v["name"] == "time")["coordinate"]
+    assert time["first"] == "2000-01-01 00:00" and time["last"] == "2000-01-02 15:00"
+    assert time["step"] == "1 hour (from first step)"  # read from its ends: 40 chunks
+
+
+@pytest.mark.parametrize("chunks", [(1, 6, 8), (40, 2, 2), (7, 4, 3)])
+def test_stats_and_steps_alike_in_any_chunking(tmp_path, chunks):
+    path, data = chunked_store(tmp_path / "s.zarr", chunks)
+    with open_dataset(path) as ds:
+        v = ds["v"]
+        calls = []
+        real = v._array
+        v._array = type("Counted", (), {
+            "__getitem__": lambda self, k: calls.append(k) or real[k],
+            "dtype": real.dtype, "chunks": real.chunks,
+        })()  # fmt: skip
+        assert describe.compute_stats(v, limit=100)["mean"] == pytest.approx(data.mean())
+        calls.clear()
+        for t in range(40):  # one step after another, as in an interactive map
+            np.testing.assert_array_equal(v[t, 1:5:2, :], data[t, 1:5:2, :])
+        # Each chunk's depth read once, after a first step read alone
+        assert len(calls) == (40 if chunks[0] == 1 else 1 + math.ceil(40 / chunks[0]))
+        calls.clear()
+        v[3, 0:2, :]  # another region: read alone, as it may be a pan, not a step
+        assert len(calls) == 1

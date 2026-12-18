@@ -39,6 +39,14 @@ INTERNAL_ATTRS = {
 # (uncompressed, whole chunks) is refused, so a time series through a store chunked by time
 # step cannot quietly download terabytes.
 REMOTE_READ_LIMIT = 500_000_000
+# A read at one index of a dimension chunked many indices deep (one time step from a store
+# chunked for time series) decodes the whole depth of its chunks. When the same region is
+# read again at another index (stepping through an interactive map), as much of that depth
+# as fits in this many bytes is read and kept, so the steps after read nothing.
+CACHE_BYTES = 256_000_000
+# (id of the array, region, the depths read) -> (the array, raw values), oldest first; one
+# for all variables. Each entry holds its array, so no other array can take its id meanwhile.
+_CACHE: dict = {}
 
 
 def is_url(path: str) -> bool:
@@ -70,6 +78,9 @@ def open_zarr(path: str) -> ZarrDataset:
         ) from None
     if not os.path.exists(path.rstrip("/" + os.sep)):
         raise FileNotFoundError(2, "No such file or directory", path)
+    # A store in many small chunks reads ~30% faster with more files read at once.
+    with contextlib.suppress(AttributeError):  # zarr 2 has no config
+        zarr.config.set({"async.concurrency": 64})
     try:
         node = zarr.open(path.rstrip("/" + os.sep), mode="r")
     except Exception as e:
@@ -242,6 +253,7 @@ class ZarrVariable:
             fill = array.fill_value  # xarray treats Zarr v2 fill_value as _FillValue
         self._fill = fill if self.is_numeric else None
         self._attrs = {k: v for k, v in attrs.items() if k not in INTERNAL_ATTRS}
+        self._region = None  # the region last read, to tell stepping through layers
         if self._fill is not None:
             self._attrs = {"_FillValue": _py(self._fill), **self._attrs}
 
@@ -291,10 +303,60 @@ class ZarrVariable:
         limit = self._group.read_limit
         if limit is not None and self.ndim:
             self._check_read(key, limit)
-        raw = np.asarray(self._array.oindex[key] if fancy else self._array[key])
+        raw = np.asarray(self._array.oindex[key]) if fancy else self._read(key)
         if not self.is_numeric:
             return raw
         return mask_and_scale(raw, self._attrs, self._fill)
+
+    def _read(self, key: tuple):
+        """self._array[key], through the cache of chunk depths (see CACHE_BYTES)."""
+        chunks = self.chunking()
+        if chunks == "contiguous" or any(k is Ellipsis for k in key) or len(key) != self.ndim:
+            return np.asarray(self._array[key])
+        deep = [
+            i for i, (k, c) in enumerate(zip(key, chunks, strict=True))
+            if not isinstance(k, slice) and c > 1
+        ]  # fmt: skip
+        # The region read, apart from the indices along deep dimensions: the same while
+        # stepping through those, and different after a pan or zoom.
+        region = tuple(
+            k.indices(n) if isinstance(k, slice) else None if i in deep else int(k) % n
+            for i, (k, n) in enumerate(zip(key, self.shape, strict=True))
+        )
+        size = math.prod(len(range(*r)) for r in region if isinstance(r, tuple))
+        if not deep or not size:
+            return np.asarray(self._array[key])
+        at = {i: int(key[i]) % self.shape[i] for i in deep}
+        for (array, reg, spans), (_, raw) in reversed(_CACHE.items()):
+            if array != id(self._array) or reg != region:
+                continue
+            los = {i: lo for i, lo, hi in spans if lo <= at[i] < hi}
+            if len(los) == len(at):
+                inner = [
+                    slice(None) if isinstance(r, tuple) else at[i] - los[i]
+                    for i, r in enumerate(region) if isinstance(r, tuple) or i in at
+                ]  # fmt: skip
+                return np.array(raw[tuple(inner)])  # a copy: what is kept stays as it is
+        stepping, self._region = region == self._region, region
+        budget = CACHE_BYTES // max(1, np.dtype(self._array.dtype).itemsize)
+        if not stepping or size * 2 > budget:
+            return np.asarray(self._array[key])
+        wide, spans = list(key), []
+        for i in deep:  # as deep as the chunks go, within the budget
+            c, n, k = chunks[i], self.shape[i], at[i]
+            first, last = k // c * c, min(n, (k // c + 1) * c)
+            depth = min(last - first, budget // size)
+            lo = min(max(first, k - depth // 2), last - depth)
+            wide[i] = slice(lo, lo + depth)
+            spans.append((i, lo, lo + depth))
+            size *= depth
+        _CACHE[id(self._array), region, tuple(spans)] = (
+            self._array,
+            np.asarray(self._array[tuple(wide)]),
+        )
+        while sum(a.nbytes for _, a in _CACHE.values()) > CACHE_BYTES and len(_CACHE) > 1:
+            del _CACHE[next(iter(_CACHE))]
+        return self._read(key)
 
     def _check_read(self, key: tuple, limit: int) -> None:
         """Refuse a read whose chunks add up to more than `limit` bytes."""
