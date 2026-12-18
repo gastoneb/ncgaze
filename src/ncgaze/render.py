@@ -10,7 +10,7 @@ from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
 
-from .coords import fmt_num
+from .coords import fmt_num, human_size
 
 HEADLINE_ATTRS = ("title", "summary", "institution", "source", "Conventions")
 KIND_LABEL = {
@@ -18,16 +18,6 @@ KIND_LABEL = {
     "aux": "auxiliary (CF coordinates/bounds/grid mapping, UGRID mesh)",
     "coord": "coordinate variable",
 }
-
-
-def human_bytes(n: float | None) -> str:
-    if n is None:
-        return "–"
-    for unit in ("B", "KB", "MB", "GB", "TB"):
-        if n < 1024 or unit == "TB":
-            return f"{n:.0f} {unit}" if unit == "B" else f"{n:.1f} {unit}"
-        n /= 1024
-    return ""
 
 
 def fmt_attr(value) -> str:
@@ -89,7 +79,7 @@ def overview(console: Console, info: dict, full_attrs: bool) -> None:
             ),
         )
     if info.get("size_bytes") is not None:
-        size = human_bytes(info["size_bytes"])
+        size = human_size(info["size_bytes"])
         grid.add_row(
             "size",
             f"more than {size} (too many files to count)" if info.get("size_partial") else size,
@@ -297,7 +287,7 @@ def variable(console: Console, v: dict, note: str | None = None) -> None:
     else:
         grid.add_row("dimensions", "scalar")
     if v.get("size_bytes") is not None:
-        grid.add_row("size", f"{human_bytes(v['size_bytes'])} uncompressed")
+        grid.add_row("size", f"{human_size(v['size_bytes'])} uncompressed")
     st = v.get("storage") or {}
     parts = []
     if "chunking" in st:

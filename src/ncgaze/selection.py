@@ -17,6 +17,7 @@ from .coords import (
     find_coord,
     fmt_num,
     geo_kind,
+    human_size,
     is_date,
     is_numeric,
     is_time,
@@ -184,13 +185,6 @@ def slice_len(ix: slice, size: int) -> int:
 # selected, gets a note first: a snapshot of a file chunked for time series reads all of it.
 SLOW_READ_BYTES = 1_000_000_000
 LISTENERS: list = []  # callables given each note; the CLI prints it, the MCP tools return it
-
-
-def human_size(nbytes: float) -> str:
-    for unit, scale in (("GB", 1e9), ("MB", 1e6), ("kB", 1e3)):
-        if nbytes >= scale:
-            return f"{nbytes / scale:,.1f} {unit}"
-    return f"{int(nbytes)} bytes"
 
 
 def read_note(var, index: list) -> str | None:

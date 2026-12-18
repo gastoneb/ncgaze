@@ -14,7 +14,7 @@ from rich.console import Console
 from rich.text import Text
 
 from . import NcGazeError, __version__
-from .coords import is_numeric, json_safe
+from .coords import human_size, is_numeric, json_safe
 from .describe import (
     classify,
     describe_file,
@@ -25,7 +25,7 @@ from .describe import (
 )
 from .plot import CMAPS
 from .render import overview, variable
-from .selection import LISTENERS, human_size, parse_assignments
+from .selection import LISTENERS, parse_assignments
 from .stats import PROGRESS
 from .view import PlotOptions, show
 from .zarrstore import is_url, open_dataset

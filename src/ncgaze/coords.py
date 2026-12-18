@@ -67,6 +67,16 @@ def fmt_num(x, digits: int = 6) -> str:
     return f"{x:.{digits}g}"
 
 
+def human_size(nbytes: float | None) -> str:
+    """Bytes in decimal units, as disks and downloads count them: 1.5 GB is 1.5e9 bytes."""
+    if nbytes is None:
+        return "–"
+    for unit, scale in (("TB", 1e12), ("GB", 1e9), ("MB", 1e6), ("kB", 1e3)):
+        if nbytes >= scale:
+            return f"{nbytes / scale:,.1f} {unit}"
+    return f"{int(nbytes)} bytes"
+
+
 # --- CF time -----------------------------------------------------------------
 
 
