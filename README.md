@@ -43,8 +43,8 @@ uv tool install ncgaze       # or: pipx install ncgaze, or: pip install ncgaze
 ```
 
 No compiler or system library is needed: the netCDF4 and ecCodes wheels include them. ncgaze
-runs on Linux, macOS and Windows with Python 3.10 or newer. Optional extras add Zarr
-stores (`zarr`), Zarr stores in the cloud (`remote`, Python 3.11 or newer), the MCP server
+runs on Linux, macOS and Windows with Python 3.11 or newer. Optional extras add Zarr
+stores (`zarr`), Zarr stores in the cloud (`remote`), the MCP server
 (`mcp`) and PNG output (`png`): for example `uv tool install 'ncgaze[zarr,mcp]'`, or
 `uvx --from 'ncgaze[zarr]' ncgaze store.zarr`. (Zarr support on Python 3.15 waits on wheels
 from numcodecs, a zarr dependency.)

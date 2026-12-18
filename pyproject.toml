@@ -9,7 +9,7 @@ description = "See what's inside a NetCDF, Zarr, GRIB or HDF5 file in seconds, w
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 keywords = ["netcdf", "zarr", "grib", "hdf5", "climate", "terminal", "cli", "mcp", "cf-conventions"]
 classifiers = [
     "Development Status :: 4 - Beta",
@@ -32,16 +32,15 @@ dependencies = [
 
 [project.optional-dependencies]
 test = ["pytest", "xarray", "h5py"]  # xarray writes Zarr stores, h5py plain HDF5 files
-zarr = ["zarr>=2.18"]
+zarr = ["zarr>=3"]
 png = ["matplotlib>=3.8"]               # --png and image plots
 mcp = ["mcp>=2.3", "matplotlib>=3.8"]  # ncgaze mcp: tools for Claude Code, Copilot and other MCP clients
-# Zarr stores on s3://, gs:// and https://. zarr-python 3 needs Python 3.11, so on 3.10 this
-# extra installs nothing and ncgaze explains why.
+# Zarr stores on s3://, gs:// and https://.
 remote = [
-    "zarr>=3; python_version >= '3.11'",
-    "fsspec>=2023.10; python_version >= '3.11'",
-    "aiohttp; python_version >= '3.11'",  # https:// and gs:// (through Google's HTTPS endpoint)
-    "s3fs; python_version >= '3.11'",
+    "zarr>=3",
+    "fsspec>=2023.10",
+    "aiohttp",  # https:// and gs:// (through Google's HTTPS endpoint)
+    "s3fs",
 ]
 
 [project.scripts]
@@ -90,7 +89,7 @@ netcdf4 = ">=1.6"
 cftime = ">=1.6"
 numpy = ">=1.23"
 rich = ">=13"
-zarr = ">=2.18"
+zarr = ">=3"
 cfgrib = ">=0.9.15"
 
 [tool.pixi.pypi-dependencies]

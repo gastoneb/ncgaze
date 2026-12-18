@@ -41,9 +41,8 @@ jobs:
           environments: test
       - run: pixi run -e test test
 
-  # What users get from pip, at the oldest and newest supported Python. Python 3.10 resolves
-  # to zarr-python 2, which covers the Zarr v2 code path (the remote extra installs nothing
-  # there); 3.15 waits on numcodecs wheels.
+  # What users get from pip, at the oldest and newest supported Python; 3.15 waits on
+  # numcodecs wheels.
   pip:
     name: pip (Python ${{ matrix.python }}, ${{ matrix.os }})
     runs-on: ${{ matrix.os }}
@@ -51,7 +50,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
-        python: ["3.10", "3.14"]
+        python: ["3.11", "3.14"]
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7

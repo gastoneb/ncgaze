@@ -15,7 +15,7 @@ pixi run -e docs demos                # re-record the GIFs (VHS); demos map to r
 Or with pip: `pip install -e '.[test,zarr,mcp,remote]'`, then `pytest`. The tests read Zarr
 over HTTP from a local server; `pytest -m network` also tries real public stores.
 
-CI runs the lint, the pixi environment, a plain pip install at Python 3.10 and 3.14 on Linux
+CI runs the lint, the pixi environment, a plain pip install at Python 3.11 and 3.14 on Linux
 and Windows and at 3.14 on macOS, and a package build. To release, bump `__version__` in
 `src/ncgaze/__init__.py` and add its section to `CHANGELOG.md`, then merge that to main: the
 release workflow tests the built wheel, publishes it to PyPI and tags the commit (`v0.6.0`).

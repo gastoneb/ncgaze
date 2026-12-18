@@ -19638,15 +19638,15 @@ packages:
   - pytest ; extra == 'test'
   - xarray ; extra == 'test'
   - h5py ; extra == 'test'
-  - zarr>=2.18 ; extra == 'zarr'
+  - zarr>=3 ; extra == 'zarr'
   - matplotlib>=3.8 ; extra == 'png'
   - mcp>=2.3 ; extra == 'mcp'
   - matplotlib>=3.8 ; extra == 'mcp'
-  - zarr>=3 ; python_full_version >= '3.11' and extra == 'remote'
-  - fsspec>=2023.10 ; python_full_version >= '3.11' and extra == 'remote'
-  - aiohttp ; python_full_version >= '3.11' and extra == 'remote'
-  - s3fs ; python_full_version >= '3.11' and extra == 'remote'
-  requires_python: '>=3.10'
+  - zarr>=3 ; extra == 'remote'
+  - fsspec>=2023.10 ; extra == 'remote'
+  - aiohttp ; extra == 'remote'
+  - s3fs ; extra == 'remote'
+  requires_python: '>=3.11'
 - pypi: https://files.pythonhosted.org/packages/40/9e/2b38731e0fc536806f16490e1a12d7f0dc2a1235aa8cc07bcc75416a7daa/pluggy-1.7.0-py3-none-any.whl
   name: pluggy
   version: 1.7.0

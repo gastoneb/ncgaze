@@ -28,9 +28,7 @@ xr = pytest.importorskip("xarray")
 zarr = pytest.importorskip("zarr")
 
 VARS = ["tas", "anomaly", "flow", "station_name"]
-# zarr-python 2 reads and writes only Zarr v2 stores; zarr-python 3 does both.
-ZARR3 = int(zarr.__version__.split(".")[0]) >= 3
-FORMATS = ["v2", "v3"] if ZARR3 else ["v2"]
+FORMATS = ["v2", "v3"]
 
 
 @pytest.fixture(autouse=True)
@@ -158,8 +156,6 @@ def served(files):
 
 @pytest.fixture
 def remote(served):
-    if not ZARR3:
-        pytest.skip("remote stores need zarr-python 3")
     pytest.importorskip("fsspec")
     pytest.importorskip("aiohttp")
     return served
@@ -233,10 +229,10 @@ def test_bad_opendap_url_is_reported_quietly(served, capfd):
         assert "<" not in out + err
 
 
-@pytest.mark.skipif(ZARR3, reason="zarr-python 2 only")
-def test_remote_needs_zarr3(capsys):
+def test_remote_needs_its_extra(capsys, monkeypatch):
+    monkeypatch.setitem(sys.modules, "s3fs", None)  # as if it were not installed
     code, _, err = run(capsys, "s3://bucket/store.zarr")
-    assert code == 2 and "zarr-python 3" in err
+    assert code == 2 and "pip install 'ncgaze[remote]'" in err
 
 
 # Real public stores; run with `pytest -m network`.
@@ -252,8 +248,6 @@ def test_remote_needs_zarr3(capsys):
     ],
 )
 def test_public_overview(url, text, capsys):
-    if "://psl" not in url and not ZARR3:
-        pytest.skip("remote Zarr needs zarr-python 3")
     start = time.monotonic()
     code, out, err = run(capsys, url)
     assert code == 0, err
@@ -290,7 +284,6 @@ def test_remote_coordinates_in_many_chunks_are_read_at_the_ends(tmp_path):
     assert "order" not in s
 
 
-@pytest.mark.skipif(not ZARR3, reason="zarr-python 3 string arrays")
 def test_string_coordinates_label_a_selection(tmp_path):
     # zarr-python 3 returns a string value as a 0-d array, which once went through float().
     store = str(tmp_path / "s.zarr")

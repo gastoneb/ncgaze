@@ -99,21 +99,33 @@ def _is_group(folder: str) -> bool:
         return False
 
 
+def _zarr(extra: str, modules: tuple = ()):
+    """zarr-python 3 (and the other modules named), or an error naming the extra to install."""
+    try:
+        import zarr
+
+        for name in modules:
+            importlib.import_module(name)
+        if int(zarr.__version__.split(".")[0]) >= 3:
+            return zarr
+    except ImportError:
+        pass
+    target = "URL" if extra == "remote" else "STORE"
+    raise NcGazeError(
+        f"reading {'remote ' if extra == 'remote' else ''}Zarr stores needs zarr-python 3 and "
+        f"the {extra} extra: pip install 'ncgaze[{extra}]', or run: uvx --from "
+        f"'ncgaze[{extra}]' ncgaze {target}"
+    )
+
+
 def open_zarr(path: str) -> ZarrDataset:
     if is_url(path):
         return _open_remote(path)
-    try:
-        import zarr
-    except ImportError:
-        raise NcGazeError(
-            "reading Zarr stores needs the zarr extra: pip install 'ncgaze[zarr]', "
-            "or run: uvx --from 'ncgaze[zarr]' ncgaze STORE"
-        ) from None
+    zarr = _zarr("zarr")
     if not os.path.exists(path.rstrip("/" + os.sep)):
         raise FileNotFoundError(2, "No such file or directory", path)
     # A store in many small chunks reads ~30% faster with more files read at once.
-    with contextlib.suppress(AttributeError):  # zarr 2 has no config
-        zarr.config.set({"async.concurrency": 64})
+    zarr.config.set({"async.concurrency": 64})
     try:
         node = zarr.open(path.rstrip("/" + os.sep), mode="r")
     except Exception as e:
@@ -131,23 +143,7 @@ def _open_remote(url: str) -> ZarrDataset:
         scheme, target = "https", f"https://storage.googleapis.com/{rest}"
     else:
         target = url
-    try:
-        import zarr
-
-        big = int(zarr.__version__.split(".")[0]) >= 3
-        importlib.import_module("fsspec")
-        importlib.import_module("s3fs" if scheme == "s3" else "aiohttp")
-    except ImportError:
-        big = False
-    if not big:
-        if sys.version_info < (3, 11):
-            raise NcGazeError(
-                "remote Zarr stores need zarr-python 3, which needs Python 3.11 or newer"
-            )
-        raise NcGazeError(
-            "reading remote Zarr stores needs the remote extra: pip install 'ncgaze[remote]', "
-            "or run: uvx --from 'ncgaze[remote]' ncgaze URL"
-        )
+    zarr = _zarr("remote", ("fsspec", "s3fs" if scheme == "s3" else "aiohttp"))
     # Each chunk is one request, so latency dominates: fetch many at once. A coordinate
     # stored in thousands of tiny chunks (MUR SST's time) reads ~6x faster this way.
     zarr.config.set({"async.concurrency": 64})
@@ -175,7 +171,7 @@ class ZarrDimension:
 
 
 def _zarr_format(node) -> int:
-    return int(getattr(getattr(node, "metadata", None), "zarr_format", 2) or 2)
+    return int(node.metadata.zarr_format)
 
 
 class ZarrGroup:
@@ -320,13 +316,7 @@ class ZarrVariable:
         return [int(c) for c in chunks] if chunks else "contiguous"
 
     def filters(self) -> dict:
-        codecs = []
-        has_plural = hasattr(type(self._array), "compressors")  # zarr 3; `compressor` is zarr 2
-        for attr in ("filters", "compressors" if has_plural else "compressor"):
-            value = getattr(self._array, attr, None)
-            if value is None:
-                continue
-            codecs.extend(value if isinstance(value, (list, tuple)) else [value])
+        codecs = [*(self._array.filters or ()), *(self._array.compressors or ())]
         names = {}
         for c in codecs:
             name = (
