@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+- Coastlines on PNG maps too (`--png`, `p` in interactive maps and the MCP `plot` tool), and
+  PNG maps of a projection's x and y in metres keep equal scale, as maps in degrees did.
+- A large GRIB file opens quickly the second time: its index is kept in
+  `~/.cache/ncgaze/grib/`, never beside the data, and deleted after 30 days unused.
+- The MCP server answers while a tool reads, and reopens a Zarr store that has been
+  appended to. It no longer keeps a closed store's data in memory.
+- Fixed: `--sel time="2001-07 12:00"` meant 12 July; a time of day now needs a day before it.
+- Fixed: typing a non-ASCII character (a station name with é) in an interactive map's
+  prompts.
+- Sizes are given in decimal units everywhere (the overview counted in 1024s).
+- Python 3.11 or newer, and zarr-python 3: Python 3.10 has reached its end of life.
+
 ## 0.5.0 (2026-12-17)
 
 - Coastlines over maps that are not of latitude by longitude (#19): projections named by a
