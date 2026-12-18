@@ -11,11 +11,8 @@ import inspect
 import io
 import json
 import math
-import os
 import re
 import warnings
-from datetime import datetime
-from pathlib import Path
 from typing import NamedTuple
 
 import numpy as np
@@ -23,6 +20,7 @@ from rich.console import Console
 
 from . import NcGazeError
 from .coords import (
+    LAT_UNITS,
     as_float,
     attr,
     dim_labels,
@@ -31,8 +29,10 @@ from .coords import (
     geo_coords,
     is_numeric,
     json_safe,
+    lookup,
 )
 from .describe import classify, coord_summary, describe_file, describe_variable, find_variable
+from .figure import exists_message, png_path, render
 from .selection import LISTENERS, announce, build_index, parse_assignments, read, slice_len
 from .view import PlotOptions, prepare, show
 
@@ -233,50 +233,9 @@ class Result(NamedTuple):
     image: bytes | None = None  # PNG
 
 
-def plot_dir() -> Path:
-    return Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "ncgaze" / "plots"
-
-
-def _png_path(output: str | None, variable: str, overwrite: bool = False) -> Path:
-    if output:
-        path = Path(os.path.expanduser(output)).resolve()
-        if path.suffix.lower() != ".png":
-            raise NcGazeError("output must be a .png path")
-        if not path.parent.is_dir():
-            raise NcGazeError(f"folder does not exist: {path.parent}")
-        if path.exists() and not overwrite:
-            raise NcGazeError(_exists_message(path))
-        return path
-    folder = plot_dir()
-    folder.mkdir(parents=True, exist_ok=True)
-    stem = f"{datetime.now():%Y%m%d-%H%M%S}-{variable.strip('/').replace('/', '_')}"
-    path, n = folder / f"{stem}.png", 1
-    while path.exists():
-        n += 1
-        path = folder / f"{stem}-{n}.png"
-    return path
-
-
-def _exists_message(path: Path) -> str:
-    return (
-        f"{path} already exists and was left unchanged. Choose another output path, omit "
-        f"output to save a new file in {plot_dir()}, or pass overwrite=true if the user "
-        f"asked to replace this file."
-    )
-
-
-LATITUDE_UNITS = {"degrees_north", "degree_north", "degrees_n", "degree_n", "degreesn", "degreen"}
-
-
 def _is_latitude(c) -> bool:
     units = str(attr(c, "units", "") or "").strip().lower()
-    return is_numeric(c) and (attr(c, "standard_name") == "latitude" or units in LATITUDE_UNITS)
-
-
-def _find_in_parents(group, name: str):
-    while group is not None and name not in group.variables:
-        group = group.parent
-    return None if group is None else group.variables[name]
+    return is_numeric(c) and (attr(c, "standard_name") == "latitude" or units in LAT_UNITS)
 
 
 def _weighted_mean_std(data: np.ndarray, w: np.ndarray, axis):
@@ -429,11 +388,8 @@ class Toolbox:
         out: dict = {}
         found = []
         for name in str(attr(var, "coordinates", "") or "").split():
-            g = group
-            while g is not None and name not in g.variables:
-                g = g.parent
-            if g is not None:
-                found.append(g.variables[name])
+            if (c := lookup(group, name)) is not None:
+                found.append(c)
         for c in geo_coords(group):
             if all(c is not f for f in found):
                 found.append(c)
@@ -494,7 +450,7 @@ class Toolbox:
         kept_dims = [var.dimensions[i] for i in kept]
         # CF cell areas: the exact answer, and right on any grid, including curvilinear ones.
         m = re.search(r"\barea:\s*(\S+)", str(attr(var, "cell_measures", "") or ""))
-        area = _find_in_parents(group, m[1]) if m else None
+        area = lookup(group, m[1]) if m else None
         if (
             area is not None
             and is_numeric(area)
@@ -716,12 +672,10 @@ class Toolbox:
         ascii: bool = True,
         overwrite: bool = False,
     ) -> Result:
-        from .figure import render
-
         group, var = self._variable(variable)
         # A model could name a user's file by mistake: only an explicit JSON true replaces it.
         overwrite = overwrite is True
-        path = _png_path(output, variable, overwrite)  # before rendering, to fail fast
+        path = png_path(output, variable, overwrite)  # before rendering, to fail fast
         opts = PlotOptions(
             mode=kind,
             cmap=cmap,
@@ -735,7 +689,7 @@ class Toolbox:
             with open(path, "wb" if overwrite else "xb") as f:
                 f.write(png)
         except FileExistsError:
-            raise NcGazeError(_exists_message(path)) from None
+            raise NcGazeError(exists_message(path)) from None
         text = f"{caption}\nPNG saved to {path}"
         if ascii:
             text += "\n\n" + ascii_plot(group, var, opts, plan)

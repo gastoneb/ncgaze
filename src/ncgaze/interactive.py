@@ -302,11 +302,11 @@ def _switch(state: State, group, var, opts: PlotOptions, typed: str):
 
 
 def _save_png(state: State, group, var, opts: PlotOptions) -> str:
+    from .figure import png_path
     from .figure import render as figure
-    from .tools import _png_path
 
     o = replace(options(state, var, opts, 100, 40), limit=None)  # the window, at full detail
-    path = _png_path(None, var.name)
+    path = png_path(None, var.name)
     png, _ = figure(group, var, o)
     path.write_bytes(png)
     home = os.path.expanduser("~")

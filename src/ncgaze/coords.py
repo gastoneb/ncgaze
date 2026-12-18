@@ -230,6 +230,13 @@ def describe_step(d: np.ndarray, var) -> str:
 # --- coordinate lookup -------------------------------------------------------
 
 
+def lookup(group, name: str):
+    """The variable called `name` in this group or the nearest parent that has one, or None."""
+    while group is not None and name not in group.variables:
+        group = group.parent
+    return None if group is None else group.variables[name]
+
+
 def find_coord(group, dim: str):
     """The coordinate variable for `dim`, searching this group then its parents."""
     g = group
@@ -241,17 +248,17 @@ def find_coord(group, dim: str):
     return None
 
 
-_LAT_UNITS = {"degrees_north", "degree_north", "degrees_n", "degree_n", "degreesn", "degreen"}
-_LON_UNITS = {"degrees_east", "degree_east", "degrees_e", "degree_e", "degreese", "degreee"}
+LAT_UNITS = {"degrees_north", "degree_north", "degrees_n", "degree_n", "degreesn", "degreen"}
+LON_UNITS = {"degrees_east", "degree_east", "degrees_e", "degree_e", "degreese", "degreee"}
 
 
 def geo_kind(var) -> str | None:
     """'lat' or 'lon' for a latitude or longitude variable (by standard_name or units)."""
     name = str(attr(var, "standard_name", "") or "").lower()
     units = str(attr(var, "units", "") or "").lower()
-    if name in ("latitude", "grid_latitude") or units in _LAT_UNITS:
+    if name in ("latitude", "grid_latitude") or units in LAT_UNITS:
         return "lat"
-    if name in ("longitude", "grid_longitude") or units in _LON_UNITS:
+    if name in ("longitude", "grid_longitude") or units in LON_UNITS:
         return "lon"
     return None
 

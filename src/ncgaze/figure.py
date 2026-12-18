@@ -7,7 +7,10 @@ of free dimensions, north up, positive=down axes drawn downward, and the same co
 from __future__ import annotations
 
 import io
+import os
 import re
+from datetime import datetime
+from pathlib import Path
 
 import cftime
 import numpy as np
@@ -313,3 +316,37 @@ def _points(fig, ax, plan, o: PlotOptions, quantity: str) -> None:
     ax.ticklabel_format(useOffset=False, style="plain")
     bar = fig.colorbar(image, ax=ax, shrink=0.85, pad=0.02)
     bar.set_label(quantity)
+
+
+def plot_dir() -> Path:
+    """Where PNGs go when no file is named: the cache, not the folder with the data."""
+    return Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "ncgaze" / "plots"
+
+
+def png_path(output: str | None, variable: str, overwrite: bool = False) -> Path:
+    """A checked path to save a PNG at: `output`, or a new file in plot_dir()."""
+    if output:
+        path = Path(os.path.expanduser(output)).resolve()
+        if path.suffix.lower() != ".png":
+            raise NcGazeError("output must be a .png path")
+        if not path.parent.is_dir():
+            raise NcGazeError(f"folder does not exist: {path.parent}")
+        if path.exists() and not overwrite:
+            raise NcGazeError(exists_message(path))
+        return path
+    folder = plot_dir()
+    folder.mkdir(parents=True, exist_ok=True)
+    stem = f"{datetime.now():%Y%m%d-%H%M%S}-{variable.strip('/').replace('/', '_')}"
+    path, n = folder / f"{stem}.png", 1
+    while path.exists():
+        n += 1
+        path = folder / f"{stem}-{n}.png"
+    return path
+
+
+def exists_message(path: Path) -> str:
+    return (
+        f"{path} already exists and was left unchanged. Choose another output path, omit "
+        f"output to save a new file in {plot_dir()}, or pass overwrite=true if the user "
+        f"asked to replace this file."
+    )

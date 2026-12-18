@@ -24,6 +24,7 @@ from .coords import (
     is_numeric,
     is_time,
     label_variable,
+    lookup,
     ordinal,
     point_coords,
 )
@@ -504,13 +505,7 @@ def grid_mapping(group, var):
     names = str(attr(var, "grid_mapping", "") or "").split()
     if not names:
         return None
-    name = names[0].rstrip(":")
-    g = group
-    while g is not None:
-        if name in g.variables:
-            return g.variables[name]
-        g = g.parent
-    return None
+    return lookup(group, names[0].rstrip(":"))
 
 
 def _coast_mapped(mapping, forward, axes) -> np.ndarray | None:
