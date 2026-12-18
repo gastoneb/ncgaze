@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.5.0 (2026-12-17)
+
+- Coastlines over maps that are not of latitude by longitude (#19): projections named by a
+  grid mapping (polar stereographic, UTM and other transverse Mercator, Lambert conformal,
+  Lambert azimuthal equal-area, Albers, Mercator, geostationary), also by an EPSG code alone
+  for UTM zones and the common polar grids; rotated poles; and any grid with 2-D latitude
+  and longitude, such as ocean models and GRIB fields.
+- Zarr stores answer as quickly whatever their chunking (#18). The overview of a store in
+  hundreds of thousands of files comes back at once: its size is counted for half a second
+  at most, and a coordinate in many chunks is read from its ends. `-s` and the MCP `stats`
+  tool read each chunk once, ten times faster on a store chunked for time series, and
+  stepping through time in an interactive map of such a store soon reads nothing at all.
+
 ## 0.4.0 (2026-12-10)
 
 - Coastlines over colour maps of latitude by longitude, in the terminal, for maps at least
