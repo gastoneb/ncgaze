@@ -147,6 +147,9 @@ def test_a_session_in_a_terminal(sample, tmp_path):
     read_until(b"[5/6]")
     os.write(fd, b"v")
     read_until(b"show variable")
+    os.write(fd, "é".encode())  # two bytes, one character
+    read_until("é".encode())
+    assert "\ufffd".encode() not in out
     os.write(fd, b"\x1b")
     os.write(fd, b"p")
     read_until(b"saved ")

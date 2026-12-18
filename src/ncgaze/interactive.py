@@ -8,6 +8,7 @@ resolution and zooming out reads a thinned whole.
 
 from __future__ import annotations
 
+import codecs
 import contextlib
 import math
 import os
@@ -520,12 +521,18 @@ def keyboard():
 
     held: list[str] = []  # a character read after Esc that turned out to be the next key
 
+    utf8 = codecs.getincrementaldecoder("utf-8")(errors="replace")
+
     def read_one(timeout: float) -> str | None:
+        """One character: the bytes of a non-ASCII one (é in a station name) arrive together."""
         if held:
             return held.pop()
-        if not select.select([fd], [], [], timeout)[0]:
-            return None
-        return os.read(fd, 1).decode(errors="replace")
+        while select.select([fd], [], [], timeout)[0]:
+            char = utf8.decode(os.read(fd, 1))
+            if char:
+                return char
+            timeout = 0.03  # the rest of the character follows at once
+        return utf8.decode(b"", final=True) or None
 
     def read_key(timeout: float):
         chars = read_one(timeout)
