@@ -461,3 +461,17 @@ def test_plots_are_not_dimmed_with_their_axis():
     for row in rows[:5] + rows[-2:]:
         assert not row.style
         assert all("dim" not in str(span.style) for span in row.spans[1:])
+
+
+def test_a_time_of_day_needs_a_day(tmp_path, capsys):
+    from ncgaze.coords import parse_time
+
+    with netCDF4.Dataset(tmp_path / "t.nc", "w") as ds:
+        ds.createDimension("time", 1)
+        t = ds.createVariable("time", "f8", ("time",))
+        t.units = "hours since 2001-01-01"
+        assert parse_time("2001-07-01T12", t) == parse_time("2001-07-01", t) + 12
+        assert parse_time("2001-07-01 12:30", t) == parse_time("2001-07-01", t) + 12.5
+        for text in ("2001-07T12", "2001-07 12:00"):  # not 12 July
+            with pytest.raises(NcGazeError, match="cannot read"):
+                parse_time(text, t)

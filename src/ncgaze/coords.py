@@ -106,9 +106,10 @@ def decode_time(var, values) -> list[str | None]:
     return out
 
 
+# A time of day only follows a day: in '2001-07 12:00' the 12 would take the day's place.
 _DATE = re.compile(
-    r"^\s*(\d{1,4})-(\d{1,2})(?:-(\d{1,2}))?"
-    r"(?:[T ](\d{1,2})(?::(\d{1,2})(?::(\d{1,2})(?:\.\d*)?)?)?)?\s*Z?\s*$"
+    r"^\s*(\d{1,4})-(\d{1,2})(?:-(\d{1,2})"
+    r"(?:[T ](\d{1,2})(?::(\d{1,2})(?::(\d{1,2})(?:\.\d*)?)?)?)?)?\s*Z?\s*$"
 )
 
 
