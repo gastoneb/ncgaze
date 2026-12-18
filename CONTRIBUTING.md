@@ -17,8 +17,9 @@ over HTTP from a local server; `pytest -m network` also tries real public stores
 
 CI runs the lint, the pixi environment, a plain pip install at Python 3.10 and 3.14 on Linux
 and Windows and at 3.14 on macOS, and a package build. To release, bump `__version__` in
-`src/ncgaze/__init__.py` and push a matching tag (`git tag v0.5.0 && git push --tags`): the
-release workflow tests the built wheel and publishes it to PyPI.
+`src/ncgaze/__init__.py` and add its section to `CHANGELOG.md`, then merge that to main: the
+release workflow tests the built wheel, publishes it to PyPI and tags the commit (`v0.6.0`).
+There is no tag to push by hand, though a pushed tag that matches `__version__` publishes too.
 
 The GIFs come from `docs/tapes/*.tape`, recorded with [VHS](https://github.com/charmbracelet/vhs)
 against a dataset from `docs/demo_data.py`: real land, sea and elevation (the SRTM15+ relief,

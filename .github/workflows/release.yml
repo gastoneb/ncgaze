@@ -1,33 +1,58 @@
 name: Release
 
-# Push a tag like v0.1.0 (matching ncgaze.__version__) to publish to PyPI.
+# A new ncgaze.__version__ on main is published to PyPI and tagged (v0.6.0) once its wheel
+# passes the tests, so a release cannot be left untagged and unpublished. Pushing a tag
+# that matches __version__ publishes too, as before.
 on:
   push:
+    branches: [main]
+    paths: ["src/ncgaze/__init__.py"]  # not checked for tags
     tags: ["v*"]
 
 permissions:
   contents: read
 
 jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      release: ${{ steps.version.outputs.release }}
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: version
+        run: |
+          version=$(python3 -c "import re; print(re.search(r'__version__ = \"(.+)\"', open('src/ncgaze/__init__.py').read())[1])")
+          echo "tag=v$version" >> "$GITHUB_OUTPUT"
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+              echo "::error::tag $GITHUB_REF_NAME does not match ncgaze.__version__ $version"
+              exit 1
+            fi
+            echo "release=true" >> "$GITHUB_OUTPUT"
+          elif git ls-remote --exit-code --tags origin "refs/tags/v$version" > /dev/null; then
+            echo "v$version is already released"
+            echo "release=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "release=true" >> "$GITHUB_OUTPUT"
+          fi
+
   build:
+    needs: version
+    if: needs.version.outputs.release == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
         with:
           python-version: "3.14"
-      - name: Tag matches the package version
-        run: |
-          version=$(python -c "import re; print(re.search(r'__version__ = \"(.+)\"', open('src/ncgaze/__init__.py').read())[1])")
-          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
-            echo "::error::tag $GITHUB_REF_NAME does not match ncgaze.__version__ $version"
-            exit 1
-          fi
       - name: Point README images and links at this tag, so they work on PyPI
+        env:
+          TAG: ${{ needs.version.outputs.tag }}
         run: |
           sed -i -E \
-            -e "s#\]\(docs/media/#](https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$GITHUB_REF_NAME/docs/media/#g" \
-            -e "s#\]\((docs/|CONTRIBUTING|LICENSE)#](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/\1#g" \
+            -e "s#\]\(docs/media/#](https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$TAG/docs/media/#g" \
+            -e "s#\]\((docs/|CONTRIBUTING|LICENSE)#](https://github.com/$GITHUB_REPOSITORY/blob/$TAG/\1#g" \
             README.md
       - run: python -m pip install build twine
       - run: python -m build
@@ -55,3 +80,19 @@ jobs:
           name: dist
           path: dist/
       - uses: pypa/gh-action-pypi-publish@release/v1
+
+  # After publishing from main: the tag marks the commit that was released. A tag pushed with
+  # the workflow's own token starts no other workflow, so this release is not run twice.
+  tag:
+    needs: [version, publish]
+    if: github.ref_type == 'branch'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - env:
+          TAG: ${{ needs.version.outputs.tag }}
+        run: |
+          git tag "$TAG" "$GITHUB_SHA"
+          git push origin "$TAG"
