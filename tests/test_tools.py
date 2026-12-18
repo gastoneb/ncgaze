@@ -6,6 +6,7 @@ import netCDF4
 import numpy as np
 import pytest
 
+from ncgaze import tools
 from ncgaze.tools import NAMES, Toolbox
 
 from sample import make_curvilinear, make_sample
@@ -175,10 +176,13 @@ def test_top_values_use_auxiliary_labels(box, ds):
     assert f"station_name={ds['station_name'][station]}" in r["largest"][0]["at"]["station"]
 
 
-def test_errors_come_back_as_data(box):
+def test_errors_come_back_as_data(box, monkeypatch):
     assert "did you mean tas" in error(box.call("stats", {"variable": "tass"}))
     assert "not numeric" in error(box.call("stats", {"variable": "station_name"}))
     assert "bad arguments" in error(box.call("stats", {"varible": "tas"}))
+    with monkeypatch.context() as m:  # a fault inside a tool is not the caller's mistake
+        m.setattr(tools, "find_variable", lambda *a: len(None))
+        assert error(box.call("stats", {"variable": "tas"})).startswith("TypeError: ")
     assert "unknown tool" in error(box.call("delete_file", {}))
     assert "unknown tool" in error(box.call("_variable", {"variable": "tas"}))
     assert "no values in range" in error(

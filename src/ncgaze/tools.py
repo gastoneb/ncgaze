@@ -7,6 +7,7 @@ an error result the model can read and act on. `ncgaze mcp` serves these tools o
 
 from __future__ import annotations
 
+import inspect
 import io
 import json
 import math
@@ -309,12 +310,14 @@ class Toolbox:
         fn = getattr(self, f"tool_{name}", None) if name in NAMES else None
         if fn is None:
             return Result(f"unknown tool {name!r}; available: {', '.join(NAMES)}", True)
+        try:  # only a call that does not fit the tool is bad arguments, not a TypeError inside
+            inspect.signature(fn).bind(**(arguments or {}))
+        except TypeError as e:
+            return Result(f"bad arguments for {name}: {e}", True)
         notes: list[str] = []
         LISTENERS.append(notes.append)
         try:
             result = fn(**(arguments or {}))
-        except TypeError as e:
-            return Result(f"bad arguments for {name}: {e}", True)
         except NcGazeError as e:
             return Result(str(e), True)
         except Exception as e:  # report and keep going; the model sees the failure
