@@ -159,8 +159,9 @@ ncgaze forecast.grib2 isobaricInhPa/t --sel isobaricInhPa=500
 Forecast files often mix kinds of levels (surface, 2 m and 10 m above ground, pressure
 levels) that do not fit together as one set of arrays. ncgaze splits them into groups named
 after the level, such as `heightAboveGround_2` and `isobaricInhPa`, and never leaves a field
-out. cfgrib usually writes an index file next to the GRIB file; ncgaze builds it in memory, so
-it never writes into your data folders.
+out. cfgrib usually writes an index file next to the GRIB file; ncgaze keeps it in
+`~/.cache/ncgaze/grib/` instead, so it never writes into your data folders, and a file with
+thousands of messages opens quickly the second time. An index unused for 30 days is deleted.
 
 HDF5 files open through the NetCDF library. Files written by NetCDF itself look like any
 NetCDF-4 file. Files written by other software (h5py, instruments, NASA products) have no

@@ -15,7 +15,7 @@ from pathlib import Path
 import cftime
 import numpy as np
 
-from . import NcGazeError
+from . import NcGazeError, cache_dir
 from .coords import (
     as_float,
     attr,
@@ -344,7 +344,7 @@ def _points(fig, ax, plan, o: PlotOptions, quantity: str) -> None:
 
 def plot_dir() -> Path:
     """Where PNGs go when no file is named: the cache, not the folder with the data."""
-    return Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "ncgaze" / "plots"
+    return cache_dir("plots")
 
 
 def png_path(output: str | None, variable: str, overwrite: bool = False) -> Path:

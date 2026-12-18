@@ -3,6 +3,7 @@
 import json
 import os
 import shutil
+import time
 
 import numpy as np
 import pytest
@@ -72,3 +73,30 @@ def test_plain_hdf5(tmp_path, capsys):
     assert code == 0 and "nothing to plot: the selection has no values" in out
     code, out, _ = run(capsys, path, "grid/radiance", "-P", "--ascii")
     assert code == 0 and "y: phony_dim_1" in out
+
+
+def test_grib_index_is_kept_in_the_cache(grib, monkeypatch, tmp_path):
+    from cfgrib import messages
+
+    from ncgaze import cache_dir
+
+    folder = cache_dir("grib")
+    folder.mkdir(parents=True)
+    stale = folder / "unused.idx"
+    stale.write_bytes(b"")
+    os.utime(stale, (1, 1))  # opened long ago: forgotten
+    open_dataset(grib).close()
+    assert [p.suffix for p in folder.iterdir()] == [".idx"]
+    built = []
+    real = messages.FileIndex.from_fieldset.__func__
+    monkeypatch.setattr(
+        messages.FileIndex,
+        "from_fieldset",
+        classmethod(lambda cls, *a, **k: built.append(1) or real(cls, *a, **k)),
+    )
+    open_dataset(grib).close()
+    assert not built  # read from the cache
+    os.utime(grib, (time.time() + 10, time.time() + 10))  # the file changed
+    open_dataset(grib).close()
+    assert built and len(list(folder.iterdir())) == 2
+    assert os.listdir(tmp_path) == ["forecast.grib2"]

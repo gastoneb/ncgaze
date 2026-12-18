@@ -7,21 +7,28 @@ hypercube (surface fields next to pressure levels, accumulations next to instant
 values) is split as cfgrib suggests, and each part becomes a group, as in a NetCDF-4 file.
 
 cfgrib would write an index file (.idx) next to the GRIB file; ncgaze never writes into
-data folders, so the index is built in memory each time.
+data folders, so the index is kept in ncgaze's cache instead (see INDEX_DAYS).
 """
 
 from __future__ import annotations
 
+import contextlib
+import hashlib
 import logging
 import math
 import os
+import time
 
 import numpy as np
 
-from . import NcGazeError
+from . import NcGazeError, cache_dir
 from .zarrstore import ZarrDimension
 
 EXTENSIONS = (".grib", ".grb", ".grib1", ".grib2", ".grb1", ".grb2", ".gb2", ".gr2")
+# Indexing reads every message's header: about a second per thousand messages, a minute or
+# more for a month of ERA5 levels. The index is kept between runs, and dropped after this
+# many days unused.
+INDEX_DAYS = 30
 
 
 def is_grib(path: str) -> bool:
@@ -46,13 +53,37 @@ def open_grib(path: str) -> GribDataset:
     logging.getLogger("cfgrib").setLevel(logging.ERROR)  # one warning per odd message is noise
     stream = messages.FileStream(path, errors="warn")
     try:
-        index = cfdataset.open_fileindex(stream, indexpath="")
+        index = cfdataset.open_fileindex(stream, indexpath=_index_path(path))
     except Exception as e:
         raise NcGazeError(f"cannot read {path} as GRIB: {type(e).__name__}: {e}") from None
     parts = _build(cfdataset, index, {})
     if not parts:
         raise NcGazeError(f"no readable GRIB messages in {path}")
     return GribDataset(path, parts)
+
+
+def _index_path(path: str) -> str:
+    """Where cfgrib keeps the file's index ({short_hash} is cfgrib's, for the keys indexed), or
+    "" to keep none. The name has the file's path, size and time in it: cfgrib would only
+    ever ignore an index older than its file, not replace it."""
+    folder = cache_dir("grib")
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        info = os.stat(path)
+    except OSError:
+        return ""
+    if not os.access(folder, os.W_OK):
+        return ""
+    key = f"{os.path.abspath(path)}\0{info.st_size}\0{info.st_mtime_ns}"
+    stem = hashlib.sha256(key.encode()).hexdigest()[:20]
+    now, old = time.time(), time.time() - INDEX_DAYS * 86400
+    for entry in os.scandir(folder):  # forget the indexes of files not opened for a while
+        with contextlib.suppress(OSError):
+            if entry.name.startswith(stem):
+                os.utime(entry.path, (now, now))  # still newer than the file, for cfgrib
+            elif entry.stat().st_mtime < old:
+                os.remove(entry.path)
+    return str(folder / f"{stem}.{{short_hash}}.idx")
 
 
 # Where to split a part that will not form one dataset, when cfgrib gives no hint: by level
