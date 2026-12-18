@@ -24,6 +24,10 @@ jobs:
         run: |
           version=$(python3 -c "import re; print(re.search(r'__version__ = \"(.+)\"', open('src/ncgaze/__init__.py').read())[1])")
           echo "tag=v$version" >> "$GITHUB_OUTPUT"
+          if ! grep -q "^## $version " CHANGELOG.md; then
+            echo "::error::CHANGELOG.md has no section for $version"
+            exit 1
+          fi
           if [ "$GITHUB_REF_TYPE" = tag ]; then
             if [ "v$version" != "$GITHUB_REF_NAME" ]; then
               echo "::error::tag $GITHUB_REF_NAME does not match ncgaze.__version__ $version"
