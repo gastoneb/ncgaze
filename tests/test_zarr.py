@@ -356,6 +356,9 @@ def test_stats_and_steps_alike_in_any_chunking(tmp_path, chunks):
         calls.clear()
         v[3, 0:2, :]  # another region: read alone, as it may be a pan, not a step
         assert len(calls) == 1
+        kept = [k for k in zarrstore._CACHE if k[0] == id(v._array)]
+        assert kept or chunks[0] == 1
+    assert not [k for k in zarrstore._CACHE if k[0] == id(v._array)]  # closing frees them
 
 
 def test_files_reopens_a_store_appended_to(tmp_path):

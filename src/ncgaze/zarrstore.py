@@ -245,12 +245,20 @@ class ZarrDataset(ZarrGroup):
             super().__init__(node, "/", None, "/")
 
     def close(self) -> None:
-        pass
+        """Let go of this store's layers in the cache: a long-running MCP server opens many."""
+        arrays, todo = set(), [self]
+        while todo:
+            g = todo.pop()
+            arrays.update(id(v._array) for v in g.variables.values())
+            todo += g.groups.values()
+        for key in [k for k in _CACHE if k[0] in arrays]:
+            del _CACHE[key]
 
     def __enter__(self):
         return self
 
     def __exit__(self, *exc) -> bool:
+        self.close()
         return False
 
 
