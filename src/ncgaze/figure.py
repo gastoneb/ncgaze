@@ -27,7 +27,17 @@ from .coords import (
     is_time,
     ordinal,
 )
-from .view import Plan, PlotOptions, geo_note, map_axes, prepare, scale, selection_text, spaghetti
+from .view import (
+    Plan,
+    PlotOptions,
+    coast_outline,
+    geo_note,
+    map_axes,
+    prepare,
+    scale,
+    selection_text,
+    spaghetti,
+)
 
 MPL_CMAPS = {"viridis": "viridis", "rdbu": "RdBu_r", "blues": "Blues", "gray": "gray"}
 MISSING = "#d0d0d0"
@@ -117,6 +127,11 @@ def _width(plan) -> float:
     dx, dy = np.ptp(x[ok]), np.ptp(y[ok])
     if geographic:
         dx *= np.cos(np.deg2rad(np.mean(y[ok])))
+    return _fit_width(dx, dy)
+
+
+def _fit_width(dx: float, dy: float) -> float:
+    """Figure width in inches for a map dx wide and dy tall: 10, or narrower when it is tall."""
     if not dy:
         return 10.0
     return float(np.clip(4.2 * dx / dy + 2.5, 6, 10))  # map ~4.2 in tall, plus labels and bar
@@ -265,13 +280,22 @@ def _map(fig, ax, group, var, plan, o: PlotOptions, quantity: str) -> None:
     )
     ax.set_yticks(*_ticks(ynum, ylab, yplain))
     ax.set_xticks(*_ticks(xnum, xlab, xplain))
-    if "degree" in yunits.lower() and "degree" in xunits.lower() and ny > 1 and nx > 1:
+    lengths = ("m", "km", "metres", "meters", "kilometres", "kilometers")
+    degrees = "degree" in yunits.lower() and "degree" in xunits.lower()
+    metres = yunits.lower() == xunits.lower() and yunits.lower() in lengths  # a projection's x, y
+    if (degrees or metres) and ny > 1 and nx > 1:
         dy = abs(float(ynum[-1] - ynum[0])) / (ny - 1)
         dx = abs(float(xnum[-1] - xnum[0])) / (nx - 1)
         if dx > 0 and dy > 0:
-            ax.set_aspect(dy / dx)  # a degree of latitude as tall as a degree of longitude is wide
+            ax.set_aspect(dy / dx)  # a degree (or metre) as tall as it is wide
+            fig.set_figwidth(_fit_width(nx * dx, ny * dy))
     ax.set_xlabel(xtitle)
     ax.set_ylabel(ytitle)
+    outline = coast_outline(group, var, plan, xnum, ynum) if o.coast else None
+    if outline is not None:  # fractions of the map from its top left; cells centred on indices
+        ax.plot(outline[:, 0] * nx - 0.5, outline[:, 1] * ny - 0.5, color="#222222", lw=0.6)
+        ax.set_xlim(-0.5, nx - 0.5)
+        ax.set_ylim(ny - 0.5, -0.5)
     bar = fig.colorbar(image, ax=ax, shrink=0.85, pad=0.02)
     bar.set_label(quantity)
 

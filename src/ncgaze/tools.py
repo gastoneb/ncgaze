@@ -178,7 +178,8 @@ TOOLS = [
     ),
     _tool(
         "plot",
-        "Plot a selection: a colour map for 2-D data or for an unstructured mesh, a line plot "
+        "Plot a selection: a colour map for 2-D data (with coastlines where the grid places "
+        "it on Earth) or for an unstructured mesh, a line plot "
         "for 1-D (bars for named "
         "categories such as stations), or a histogram. Returns a PNG image you can look at, "
         "saved to a file whose path is given, plus an ASCII version for text-only displays. "

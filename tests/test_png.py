@@ -51,3 +51,16 @@ def test_cli_png(sample, tmp_path, capsys, monkeypatch):
     assert out.read_bytes().startswith(PNG) and f"saved {out}" in capsys.readouterr().out
     assert main([sample, "--png", str(out)]) == 2
     assert main([sample, "tas", "--png", str(tmp_path / "map.jpg")]) == 2
+
+
+def test_maps_have_coastlines(sample, monkeypatch):
+    from ncgaze import figure
+
+    drawn = []
+    real = figure.coast_outline
+    monkeypatch.setattr(figure, "coast_outline", lambda *a: drawn.append(real(*a)) or drawn[-1])
+    with open_dataset(sample) as ds:
+        group, var = find_variable(ds, None, "tas")
+        with_coast, _ = render(group, var, PlotOptions(isel=pa(["time=0"])))
+        without, _ = render(group, var, PlotOptions(isel=pa(["time=0"]), coast=False))
+    assert len(drawn) == 1 and drawn[0] is not None and with_coast != without

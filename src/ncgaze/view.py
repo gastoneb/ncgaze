@@ -441,12 +441,12 @@ def plot_lines(group, var, o: PlotOptions, plan: Plan, width, height, ascii) -> 
         ylabels=ylab,
         xlabels=xlab,
         units=units,
-        outline=_coast(group, var, plan, xnum, ynum) if o.coast else None,
+        outline=coast_outline(group, var, plan, xnum, ynum) if o.coast else None,
     )
     return [title, *plot]
 
 
-def _coast(group, var, plan: Plan, xnum, ynum) -> np.ndarray | None:
+def coast_outline(group, var, plan: Plan, xnum, ynum) -> np.ndarray | None:
     """The coastline over a map: of latitude by longitude, of a grid mapping's x and y (a
     projection or a rotated pole), or of a curvilinear grid's cells with 2-D latitude and
     longitude. xnum and ynum are the axes' values as drawn, ynum from the top."""
