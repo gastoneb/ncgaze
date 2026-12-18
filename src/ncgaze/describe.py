@@ -293,7 +293,7 @@ def _size(path: str) -> tuple[int | None, bool]:
             with os.scandir(todo.pop()) as entries:
                 for e in entries:
                     seen += 1
-                    if seen % 1000 == 0 and time.monotonic() > stop:
+                    if seen % 1000 == 0 and time.monotonic() >= stop:
                         return total, False
                     if e.is_dir(follow_symlinks=False):
                         todo.append(e.path)
